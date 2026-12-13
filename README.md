@@ -43,6 +43,12 @@ For adding the SDK to your own Unity project, use Unity Package Manager and sele
 
 For exploring the ready-made project, open the `Unity2Rerun` directory in Unity Hub and let Unity resolve the local SDK package from `../../Packages/dev.unity2rerun.sdk`.
 
+### Shared dependency activation
+
+The SDK keeps its `Google.Protobuf` (`3.29.3.0`), `K4os.Compression.LZ4` (`1.3.8.0`), and `K4os.Hash.xxHash` (`1.0.8`) copies in the package for standalone Rerun projects. When a project also installs another package providing those same runtime assemblies (including `dev.unity2foxglove.sdk`, even when `dev.unity2foxglove.rerun` is not installed), add `UNITY2RERUN_USE_EXTERNAL_SHARED_DEPS` to the project scripting define symbols. The Rerun copies then remain on disk but are excluded by their PluginImporter constraints, leaving the external copies as the active owners. Keep the define consistent across Editor and Player targets.
+
+When switching back to a standalone Rerun project or uninstalling the external dependency provider (such as `dev.unity2foxglove.sdk`), remove `UNITY2RERUN_USE_EXTERNAL_SHARED_DEPS` from all build targets' scripting define symbols so the three bundled Rerun assemblies become active again; otherwise compilation fails with missing assembly references.
+
 SDK core targets Unity 6000.0 LTSC or later. The repository demo project and current validation workflow are developed on Unity 6000.3.14f1 LTSC and verified on Windows.
 
 ## Project Layout
