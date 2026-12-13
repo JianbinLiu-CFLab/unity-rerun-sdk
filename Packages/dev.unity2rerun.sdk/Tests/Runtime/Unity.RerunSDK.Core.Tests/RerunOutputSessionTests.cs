@@ -5,6 +5,8 @@
 // Purpose: Verifies the headless FileOnly Rerun output facade.
 
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using Unity.RerunSDK.Core;
 using Xunit;
@@ -180,5 +182,140 @@ public sealed class RerunOutputSessionTests
             if (File.Exists(path))
                 File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void EncodedImageExceedingBudgetIsRejectedBeforeCopy()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "unity2rerun-plan226d-image-budget-"
+            + Guid.NewGuid().ToString("N")
+            + ".rrd");
+        try
+        {
+            using (var session = new RerunOutputSession(
+                       new RerunOutputSessionOptions
+                       {
+                           ApplicationId = "plan226d-image-budget",
+                           RrdPath = path,
+                           MaximumQueueBytes = 1024,
+                           ShutdownTimeoutMilliseconds = 5000
+                       }))
+            {
+                var encodedBytes = new byte[4096];
+                Assert.False(session.WriteEncodedImage(
+                    "telemetry/plan226d/image-budget",
+                    encodedBytes,
+                    "image/png",
+                    RerunTimelineSnapshot.Create(1, 1)));
+                Assert.Equal(1, session.Diagnostics.Dropped);
+                session.Stop();
+            }
+        }
+        finally
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void PointCloudExceedingBudgetIsRejectedBeforeEnumeration()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "unity2rerun-plan226d-point-budget-"
+            + Guid.NewGuid().ToString("N")
+            + ".rrd");
+        try
+        {
+            using (var session = new RerunOutputSession(
+                       new RerunOutputSessionOptions
+                       {
+                           ApplicationId = "plan226d-point-budget",
+                           RrdPath = path,
+                           MaximumQueueBytes = 1024,
+                           ShutdownTimeoutMilliseconds = 5000
+                       }))
+            {
+                var points = new ThrowingPointList(128);
+                Assert.False(session.WritePoints3D(
+                    "telemetry/plan226d/point-budget",
+                    points,
+                    RerunTimelineSnapshot.Create(1, 1)));
+                Assert.Equal(0, points.IndexerCalls);
+                Assert.Equal(1, session.Diagnostics.Dropped);
+                session.Stop();
+            }
+        }
+        finally
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void StoppedSessionRejectsPointCloudBeforeEnumeration()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "unity2rerun-plan226d-stopped-"
+            + Guid.NewGuid().ToString("N")
+            + ".rrd");
+        try
+        {
+            using (var session = new RerunOutputSession(
+                       new RerunOutputSessionOptions
+                       {
+                           ApplicationId = "plan226d-stopped",
+                           RrdPath = path,
+                           ShutdownTimeoutMilliseconds = 5000
+                       }))
+            {
+                session.Stop();
+                var points = new ThrowingPointList(128);
+                Assert.False(session.WritePoints3D(
+                    "telemetry/plan226d/stopped",
+                    points,
+                    RerunTimelineSnapshot.Create(1, 1)));
+                Assert.Equal(0, points.IndexerCalls);
+                Assert.Equal(1, session.Diagnostics.Dropped);
+            }
+        }
+        finally
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
+    private sealed class ThrowingPointList : IReadOnlyList<RerunPoint3DValue>
+    {
+        public ThrowingPointList(int count)
+        {
+            Count = count;
+        }
+
+        public int Count { get; }
+
+        public int IndexerCalls { get; private set; }
+
+        public RerunPoint3DValue this[int index]
+        {
+            get
+            {
+                IndexerCalls++;
+                throw new InvalidOperationException("Point data must not be read after rejection.");
+            }
+        }
+
+        public IEnumerator<RerunPoint3DValue> GetEnumerator()
+        {
+            throw new InvalidOperationException("Point data must not be enumerated after rejection.");
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

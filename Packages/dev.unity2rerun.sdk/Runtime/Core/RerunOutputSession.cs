@@ -101,14 +101,13 @@ namespace Unity.RerunSDK.Core
         {
             if (string.IsNullOrWhiteSpace(entityPath) || snapshot == null)
                 return Reject("Entity path and timeline snapshot are required.");
-            var immutableSnapshot = snapshot.Clone();
             return Enqueue(
                 () => _encoder.EncodeScalarMessage(
                     _runtime.RecordingId,
                     _options.ApplicationId,
                     entityPath,
                     value,
-                    immutableSnapshot.ToEntries()),
+                    snapshot.Clone().ToEntries()),
                 512);
         }
 
@@ -120,7 +119,6 @@ namespace Unity.RerunSDK.Core
         {
             if (string.IsNullOrWhiteSpace(entityPath) || snapshot == null)
                 return Reject("Entity path and timeline snapshot are required.");
-            var immutableSnapshot = snapshot.Clone();
             return Enqueue(
                 () => _encoder.EncodeTextLogMessage(
                     _runtime.RecordingId,
@@ -128,7 +126,7 @@ namespace Unity.RerunSDK.Core
                     entityPath,
                     text ?? string.Empty,
                     level ?? string.Empty,
-                    immutableSnapshot.ToEntries()),
+                    snapshot.Clone().ToEntries()),
                 1024);
         }
 
@@ -145,7 +143,6 @@ namespace Unity.RerunSDK.Core
         {
             if (string.IsNullOrWhiteSpace(entityPath) || snapshot == null)
                 return Reject("Entity path and timeline snapshot are required.");
-            var immutableSnapshot = snapshot.Clone();
             return Enqueue(
                 () => _encoder.EncodeTransform3DMessage(
                     _runtime.RecordingId,
@@ -158,7 +155,7 @@ namespace Unity.RerunSDK.Core
                     qy,
                     qz,
                     qw,
-                    immutableSnapshot.ToEntries()),
+                    snapshot.Clone().ToEntries()),
                 1024);
         }
 
@@ -173,17 +170,19 @@ namespace Unity.RerunSDK.Core
                 || encodedBytes.Length == 0
                 || snapshot == null)
                 return Reject("Entity path, image bytes, and timeline snapshot are required.");
-            var immutableSnapshot = snapshot.Clone();
-            var immutableBytes = (byte[])encodedBytes.Clone();
             return Enqueue(
-                () => _encoder.EncodeEncodedImageMessage(
-                    _runtime.RecordingId,
-                    _options.ApplicationId,
-                    entityPath,
-                    immutableBytes,
-                    mediaType ?? string.Empty,
-                    immutableSnapshot.ToEntries()),
-                Math.Max(1024, immutableBytes.Length));
+                () =>
+                {
+                    var immutableBytes = (byte[])encodedBytes.Clone();
+                    return _encoder.EncodeEncodedImageMessage(
+                        _runtime.RecordingId,
+                        _options.ApplicationId,
+                        entityPath,
+                        immutableBytes,
+                        mediaType ?? string.Empty,
+                        snapshot.Clone().ToEntries());
+                },
+                Math.Max(1024L, encodedBytes.LongLength));
         }
 
         public bool WritePoints3D(
@@ -196,24 +195,26 @@ namespace Unity.RerunSDK.Core
                 || points.Count == 0
                 || snapshot == null)
                 return Reject("Entity path, points, and timeline snapshot are required.");
-            var immutableSnapshot = snapshot.Clone();
-            var encodedPoints = new List<RerunPoint3D>(points.Count);
-            for (var index = 0; index < points.Count; index++)
-            {
-                var point = points[index];
-                encodedPoints.Add(new RerunPoint3D(
-                    new RerunVec3(point.X, point.Y, point.Z),
-                    point.ColorRgba,
-                    point.Radius));
-            }
             return Enqueue(
-                () => _encoder.EncodePoints3DMessage(
-                    _runtime.RecordingId,
-                    _options.ApplicationId,
-                    entityPath,
-                    encodedPoints,
-                    immutableSnapshot.ToEntries()),
-                Math.Max(1024, encodedPoints.Count * 32));
+                () =>
+                {
+                    var encodedPoints = new List<RerunPoint3D>(points.Count);
+                    for (var index = 0; index < points.Count; index++)
+                    {
+                        var point = points[index];
+                        encodedPoints.Add(new RerunPoint3D(
+                            new RerunVec3(point.X, point.Y, point.Z),
+                            point.ColorRgba,
+                            point.Radius));
+                    }
+                    return _encoder.EncodePoints3DMessage(
+                        _runtime.RecordingId,
+                        _options.ApplicationId,
+                        entityPath,
+                        encodedPoints,
+                        snapshot.Clone().ToEntries());
+                },
+                Math.Max(1024L, (long)points.Count * 32L));
         }
 
         public void Flush()
@@ -275,7 +276,7 @@ namespace Unity.RerunSDK.Core
             _signal.Dispose();
         }
 
-        private bool Enqueue(Func<EncodedRerunMessage> encode, int estimate)
+        private bool Enqueue(Func<EncodedRerunMessage> encode, long estimate)
         {
             lock (_queueGate)
             {
