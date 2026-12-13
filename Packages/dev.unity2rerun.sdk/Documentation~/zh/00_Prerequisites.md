@@ -39,3 +39,7 @@
 - `.rrd` 文件尚未包含 footer manifest（`rerun rrd verify` 会失败）
   文件本身仍然有效，可以在 Rerun Viewer 和 `rerun rrd stats/print` 中正常使用
 - `LiveOnly` 模式需要 Viewer 正在运行；建议使用自动启动
+
+## Foxglove 与 Rerun 联合工程
+
+SDK 为独立 Rerun 工程内置 Google.Protobuf、K4os.Compression.LZ4 和 K4os.Hash.xxHash。工程同时安装 `dev.unity2foxglove.sdk` 与 `dev.unity2foxglove.rerun` 时，在项目脚本宏中加入 `UNITY2RERUN_USE_EXTERNAL_SHARED_DEPS`。该宏通过 PluginImporter 约束停用 Rerun 的三份副本，同时保留文件供独立 Rerun 工程使用。所有加载联合包的目标都要保持该宏一致。

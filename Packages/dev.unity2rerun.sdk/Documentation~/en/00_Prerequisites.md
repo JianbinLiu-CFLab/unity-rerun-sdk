@@ -41,3 +41,7 @@ Optional `.rrd` LZ4 recording compression uses bundled K4os runtime DLLs in the 
 ## Known Limitations
 
 - `LiveOnly` mode requires a running Viewer; auto-launch is recommended.
+
+## Combined Foxglove and Rerun projects
+
+The SDK bundles Google.Protobuf, K4os.Compression.LZ4, and K4os.Hash.xxHash for standalone use. When the project also installs `dev.unity2foxglove.sdk` and `dev.unity2foxglove.rerun`, add `UNITY2RERUN_USE_EXTERNAL_SHARED_DEPS` to the project scripting define symbols. This disables the three Rerun copies through their PluginImporter constraints while preserving the files for standalone Rerun projects. Apply the define to every target that loads the combined packages.
