@@ -283,7 +283,7 @@ namespace Unity.RerunSDK.Core
                 if (!_accepting || _stopped || _runtime == null)
                     return Reject("Rerun output session is unavailable.");
                 if (_queue.Count >= _options.MaximumQueueMessages
-                    || _queueBytes + estimate > _options.MaximumQueueBytes)
+                    || estimate > _options.MaximumQueueBytes - _queueBytes)
                     return Reject("Rerun output queue capacity was exceeded.");
             }
 
@@ -303,7 +303,7 @@ namespace Unity.RerunSDK.Core
             {
                 if (!_accepting
                     || _queue.Count >= _options.MaximumQueueMessages
-                    || _queueBytes + bytes > _options.MaximumQueueBytes)
+                    || bytes > _options.MaximumQueueBytes - _queueBytes)
                     return Reject("Rerun output queue capacity was exceeded after encoding.");
                 _queue.Enqueue(new QueuedMessage(message, bytes));
                 _queueBytes += bytes;
