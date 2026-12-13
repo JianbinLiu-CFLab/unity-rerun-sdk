@@ -17,6 +17,7 @@ namespace Unity.RerunSDK.Transport
         public bool IsRunning { get; }
         public RerunLiveState LiveState { get; }
         public long QueueDepth { get; }
+        public long QueuedBytes { get; }
         public long DroppedCount { get; }
         public long ReconnectCount { get; }
         public long SentStoreInfoCount { get; }
@@ -32,12 +33,14 @@ namespace Unity.RerunSDK.Transport
             long reconnectCount,
             long sentStoreInfoCount,
             long sentDataCount,
-            string lastError)
+            string lastError,
+            long queuedBytes = 0)
         {
             Supported = supported;
             IsRunning = isRunning;
             LiveState = liveState;
             QueueDepth = queueDepth;
+            QueuedBytes = queuedBytes;
             DroppedCount = droppedCount;
             ReconnectCount = reconnectCount;
             SentStoreInfoCount = sentStoreInfoCount;

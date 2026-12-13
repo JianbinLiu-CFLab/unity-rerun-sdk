@@ -22,27 +22,76 @@ namespace Unity.RerunSDK.Unity
     {
         private Process? _ownedProcess;
 
-        /// Attempt to ensure a Rerun Viewer is listening on the target port.
-        /// Returns true if a viewer is (now) listening, false if launch failed.
-        public bool EnsureViewerRunning(RerunGrpcEndpoint endpoint,
-            string viewerExecutablePath, bool autoLaunch, int launchTimeoutMs = 10000)
+        /// Attempt to ensure a Rerun Viewer is listening on the target endpoint.
+        /// By default when auto-launch is enabled on loopback, launches an owned Viewer on an ephemeral port
+        /// rather than trusting an unowned process on a predictable port.
+        public bool EnsureViewerRunning(
+            RerunGrpcEndpoint endpoint,
+            string viewerExecutablePath,
+            bool autoLaunch,
+            int launchTimeoutMs = 10000)
         {
-            if (RerunGrpcViewerProbe.IsViewerListening(endpoint.GrpcAddress))
-            {
-                Debug.Log($"[Rerun] Rerun Viewer confirmed on {endpoint.GrpcAddress}");
-                return true;
-            }
-
-            if (!autoLaunch)
-            {
-                Debug.LogWarning($"[Rerun] No Viewer on port {endpoint.Port} and auto-launch is disabled");
-                return false;
-            }
-
-            return LaunchViewer(endpoint, viewerExecutablePath, launchTimeoutMs);
+            return EnsureViewerRunning(
+                endpoint,
+                viewerExecutablePath,
+                autoLaunch,
+                allowAttachToExistingViewer: !autoLaunch,
+                expectedServerCertSha256: null,
+                launchTimeoutMs: launchTimeoutMs,
+                resolvedEndpoint: out _);
         }
 
-        private bool LaunchViewer(RerunGrpcEndpoint endpoint, string executablePath, int launchTimeoutMs)
+        /// <summary>
+        /// Ensures a verified HTTP/2 Rerun Viewer endpoint is ready, preferring an owned ephemeral local process when auto-launching.
+        /// </summary>
+        public bool EnsureViewerRunning(
+            RerunGrpcEndpoint endpoint,
+            string viewerExecutablePath,
+            bool autoLaunch,
+            bool allowAttachToExistingViewer,
+            string? expectedServerCertSha256,
+            int launchTimeoutMs,
+            out RerunGrpcEndpoint resolvedEndpoint)
+        {
+            resolvedEndpoint = endpoint;
+
+            if (allowAttachToExistingViewer || !endpoint.IsLoopback)
+            {
+                if (RerunGrpcViewerProbe.IsViewerListening(
+                        endpoint.GrpcAddress,
+                        timeoutMs: 500,
+                        expectedServerCertSha256: expectedServerCertSha256))
+                {
+                    Debug.Log($"[Rerun] Verified HTTP/2 Rerun Viewer on {endpoint.GrpcAddress}");
+                    return true;
+                }
+
+                if (!autoLaunch || !endpoint.IsLoopback)
+                {
+                    Debug.LogWarning($"[Rerun] No verified HTTP/2 Viewer on {endpoint.GrpcAddress} and auto-launch is unavailable.");
+                    return false;
+                }
+            }
+            else if (!autoLaunch)
+            {
+                Debug.LogWarning($"[Rerun] Auto-launch and attach-to-existing-viewer are both disabled for {endpoint.GrpcAddress}.");
+                return false;
+            }
+            else if (endpoint.IsLoopback && !endpoint.IsSecure)
+            {
+                // Avoid predictable port pre-binding hijacks by launching our own Viewer on a fresh ephemeral port.
+                var ephemeralPort = RerunGrpcViewerProbe.FindAvailableLoopbackPort();
+                resolvedEndpoint = endpoint.WithPort(ephemeralPort);
+            }
+
+            return LaunchViewer(resolvedEndpoint, viewerExecutablePath, expectedServerCertSha256, launchTimeoutMs);
+        }
+
+        private bool LaunchViewer(
+            RerunGrpcEndpoint endpoint,
+            string executablePath,
+            string? expectedServerCertSha256,
+            int launchTimeoutMs)
         {
             try
             {
@@ -70,29 +119,32 @@ namespace Unity.RerunSDK.Unity
                 var attempts = Math.Max(1, launchTimeoutMs / 100);
                 for (int i = 0; i < attempts; i++)
                 {
-                    if (RerunGrpcViewerProbe.IsViewerListening(endpoint.GrpcAddress))
+                    if (RerunGrpcViewerProbe.IsViewerListening(
+                            endpoint.GrpcAddress,
+                            timeoutMs: 500,
+                            expectedServerCertSha256: expectedServerCertSha256))
                     {
-                        Debug.Log($"[Rerun] Viewer ready on {endpoint.GrpcAddress}");
+                        Debug.Log($"[Rerun] Verified HTTP/2 Viewer ready on {endpoint.GrpcAddress}");
                         return true;
                     }
                     if (_ownedProcess.HasExited)
                     {
                         if (_ownedProcess.ExitCode != 0)
                         {
-                            Debug.LogWarning($"[Rerun] Viewer process exited before Grpc opened (exit={_ownedProcess.ExitCode})");
+                            Debug.LogWarning($"[Rerun] Viewer process exited before HTTP/2 Grpc opened (exit={_ownedProcess.ExitCode})");
                             return false;
                         }
 
                         if (!processExitedCleanly)
                         {
-                            Debug.Log("[Rerun] Viewer launcher process exited cleanly; continuing Grpc probe.");
+                            Debug.Log("[Rerun] Viewer launcher process exited cleanly; continuing HTTP/2 probe.");
                             processExitedCleanly = true;
                         }
                     }
                     Thread.Sleep(100);
                 }
 
-                Debug.LogWarning($"[Rerun] Viewer process started but Grpc did not open in {launchTimeoutMs}ms");
+                Debug.LogWarning($"[Rerun] Viewer process started but HTTP/2 Grpc did not open in {launchTimeoutMs}ms");
                 return false;
             }
             catch (Exception ex)

@@ -7,36 +7,61 @@
 #nullable disable
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Unity.RerunSDK.Unity.Control
 {
     /// <summary>
-    /// Provides Rerun Control Server support for Unity2Rerun.
+    /// Provides authenticated, resource-bounded loopback sidecar control for Unity2Rerun.
     /// </summary>
     public sealed class RerunControlServer : IDisposable
     {
+        public const int DefaultRequestTimeoutMs = 2000;
+        public const int DefaultMaxConcurrentClients = 4;
+
         private readonly Func<RerunControlState> _stateProvider;
         private readonly Func<RerunControlCommand, RerunControlCommandResult> _commandHandler;
+        private readonly int _requestTimeoutMs;
+        private readonly int _maxBodyBytes;
+        private readonly SemaphoreSlim _clientSlots;
+        private readonly object _clientsGate = new();
+        private readonly HashSet<TcpClient> _activeClients = new();
         private TcpListener _listener;
         private Thread _thread;
         private volatile bool _running;
+        private long _rejectedRequestCount;
+        private long _timedOutRequestCount;
+        private long _oversizedRequestCount;
 
         public RerunControlServer(
             Func<RerunControlState> stateProvider,
-            Func<RerunControlCommand, RerunControlCommandResult> commandHandler)
+            Func<RerunControlCommand, RerunControlCommandResult> commandHandler,
+            int requestTimeoutMs = DefaultRequestTimeoutMs,
+            int maxBodyBytes = RerunControlHttpParser.MaxBodyBytes,
+            int maxConcurrentClients = DefaultMaxConcurrentClients)
         {
             _stateProvider = stateProvider ?? throw new ArgumentNullException(nameof(stateProvider));
             _commandHandler = commandHandler ?? throw new ArgumentNullException(nameof(commandHandler));
+            _requestTimeoutMs = Math.Max(100, requestTimeoutMs);
+            _maxBodyBytes = Math.Max(256, Math.Min(maxBodyBytes, RerunControlHttpParser.MaxBodyBytes));
+            var slots = Math.Max(1, Math.Min(maxConcurrentClients, 16));
+            _clientSlots = new SemaphoreSlim(slots, slots);
         }
 
         public int Port { get; private set; }
         public string ControlUrl { get; private set; } = "";
+        public string SessionToken { get; private set; } = "";
+        public string AuthorizedControlUrl { get; private set; } = "";
         public bool IsRunning => _running;
+        public long RejectedRequestCount => Interlocked.Read(ref _rejectedRequestCount);
+        public long TimedOutRequestCount => Interlocked.Read(ref _timedOutRequestCount);
+        public long OversizedRequestCount => Interlocked.Read(ref _oversizedRequestCount);
 
         public event Action<string> Warning;
         /// <summary>
@@ -58,7 +83,9 @@ namespace Unity.RerunSDK.Unity.Control
             }
 
             Port = GetBoundPort(_listener);
+            SessionToken = RerunControlHttpParser.GenerateSessionToken();
             ControlUrl = $"http://127.0.0.1:{Port}/";
+            AuthorizedControlUrl = $"{ControlUrl}?token={SessionToken}";
             _running = true;
             _thread = new Thread(ListenLoop)
             {
@@ -85,6 +112,8 @@ namespace Unity.RerunSDK.Unity.Control
                 // Stop is best-effort during Unity shutdown.
             }
 
+            CloseActiveClients();
+
             if (_thread != null && _thread.IsAlive)
                 _thread.Join(500);
 
@@ -92,6 +121,8 @@ namespace Unity.RerunSDK.Unity.Control
             _listener = null;
             Port = 0;
             ControlUrl = "";
+            SessionToken = "";
+            AuthorizedControlUrl = "";
         }
         /// <summary>
         /// Stops the component or service and releases owned runtime resources.
@@ -99,6 +130,7 @@ namespace Unity.RerunSDK.Unity.Control
         public void Dispose()
         {
             Stop();
+            _clientSlots.Dispose();
         }
 
         private static TcpListener StartListener(int port)
@@ -121,12 +153,31 @@ namespace Unity.RerunSDK.Unity.Control
                 try
                 {
                     client = _listener.AcceptTcpClient();
-                    HandleClient(client);
-                }
-                catch (Exception ex) when (IsBenignClientDisconnect(ex))
-                {
-                    // Browser refreshes/canceled fetches can close the socket while we write.
-                    // The server remains healthy, so don't surface this as a Unity warning.
+                    if (!_running)
+                    {
+                        client.Dispose();
+                        break;
+                    }
+
+                    if (!_clientSlots.Wait(0))
+                    {
+                        Interlocked.Increment(ref _rejectedRequestCount);
+                        TryWriteBusyAndClose(client);
+                        continue;
+                    }
+
+                    if (!TryTrackClient(client))
+                    {
+                        client.Dispose();
+                        client = null;
+                        try { _clientSlots.Release(); }
+                        catch (ObjectDisposedException) { }
+                        break;
+                    }
+
+                    var accepted = client;
+                    client = null;
+                    Task.Run(() => ProcessAcceptedClient(accepted));
                 }
                 catch (SocketException)
                 {
@@ -149,49 +200,189 @@ namespace Unity.RerunSDK.Unity.Control
             }
         }
 
+        private void ProcessAcceptedClient(TcpClient client)
+        {
+            try
+            {
+                HandleClient(client);
+            }
+            catch (Exception ex) when (IsBenignClientDisconnect(ex))
+            {
+                // Browser refreshes/canceled fetches can close the socket while we write.
+            }
+            catch (ObjectDisposedException)
+            {
+                // Server stopped while client was active.
+            }
+            catch (Exception ex)
+            {
+                if (_running)
+                    Warning?.Invoke($"Control request failed: {ex.Message}");
+            }
+            finally
+            {
+                UntrackAndDisposeClient(client);
+                try { _clientSlots.Release(); }
+                catch (ObjectDisposedException) { }
+            }
+        }
+
+        private bool TryTrackClient(TcpClient client)
+        {
+            lock (_clientsGate)
+            {
+                if (!_running)
+                    return false;
+                _activeClients.Add(client);
+                return true;
+            }
+        }
+
+        private void UntrackAndDisposeClient(TcpClient client)
+        {
+            lock (_clientsGate)
+                _activeClients.Remove(client);
+            try { client.Dispose(); }
+            catch { /* best-effort */ }
+        }
+
+        private void CloseActiveClients()
+        {
+            TcpClient[] snapshot;
+            lock (_clientsGate)
+            {
+                snapshot = new TcpClient[_activeClients.Count];
+                _activeClients.CopyTo(snapshot);
+                _activeClients.Clear();
+            }
+
+            foreach (var client in snapshot)
+            {
+                try { client.Close(); }
+                catch { /* best-effort */ }
+                try { client.Dispose(); }
+                catch { /* best-effort */ }
+            }
+        }
+
+        private static void TryWriteBusyAndClose(TcpClient client)
+        {
+            try
+            {
+                client.SendTimeout = 200;
+                using var stream = client.GetStream();
+                WriteResponse(stream, 503, "Service Unavailable", "text/plain", "Too many concurrent control requests.");
+            }
+            catch
+            {
+                // Best-effort rejection.
+            }
+            finally
+            {
+                try { client.Dispose(); }
+                catch { }
+            }
+        }
+
         private void HandleClient(TcpClient client)
         {
+            client.ReceiveTimeout = _requestTimeoutMs;
+            client.SendTimeout = _requestTimeoutMs;
             using var stream = client.GetStream();
-            using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, false, 1024, leaveOpen: true);
 
-            var requestLine = reader.ReadLine();
-            if (string.IsNullOrWhiteSpace(requestLine))
+            var parse = RerunControlHttpParser.ReadRequest(stream, _requestTimeoutMs, _maxBodyBytes);
+            if (!parse.IsSuccess)
             {
-                WriteResponse(stream, 400, "Bad Request", "text/plain", "Missing request line.");
+                Interlocked.Increment(ref _rejectedRequestCount);
+                if (parse.IsTimeout)
+                    Interlocked.Increment(ref _timedOutRequestCount);
+                if (parse.IsOversized)
+                    Interlocked.Increment(ref _oversizedRequestCount);
+                WriteResponse(stream, parse.ErrorStatus, parse.ErrorReason, "text/plain", parse.ErrorMessage);
                 return;
             }
 
-            var parts = requestLine.Split(' ');
-            if (parts.Length < 2)
+            var req = parse.Request;
+            req.Headers.TryGetValue("Host", out var hostHeader);
+            if (!RerunControlHttpParser.IsAllowedLoopbackHost(hostHeader, Port))
             {
-                WriteResponse(stream, 400, "Bad Request", "text/plain", "Malformed request line.");
+                Interlocked.Increment(ref _rejectedRequestCount);
+                WriteResponse(stream, 403, "Forbidden", "text/plain", "Host header is not an allowed loopback authority.");
                 return;
             }
 
-            var method = parts[0];
-            var path = parts[1].Split('?')[0];
-            var contentLength = ReadContentLength(reader);
-            var body = ReadBody(reader, contentLength);
-
-            if (method == "GET" && (path == "/" || path == ""))
+            req.Headers.TryGetValue("Origin", out var originHeader);
+            if (!RerunControlHttpParser.IsAllowedLoopbackOrigin(originHeader, Port))
             {
-                WriteResponse(stream, 200, "OK", "text/html; charset=utf-8", HtmlPage);
+                Interlocked.Increment(ref _rejectedRequestCount);
+                WriteResponse(stream, 403, "Forbidden", "text/plain", "Origin is not allowed.");
                 return;
             }
 
-            if (method == "GET" && path == "/state")
+            var isRootPage = req.Method == "GET" && (req.Path == "/" || req.Path == "");
+            if (!IsAuthorized(req, allowQueryToken: isRootPage))
+            {
+                Interlocked.Increment(ref _rejectedRequestCount);
+                WriteResponse(stream, 401, "Unauthorized", "text/plain", "Valid session control token is required.");
+                return;
+            }
+
+            if (isRootPage)
+            {
+                WriteResponse(stream, 200, "OK", "text/html; charset=utf-8", RenderHtmlPage(SessionToken));
+                return;
+            }
+
+            if (req.Method == "GET" && req.Path == "/state")
             {
                 WriteResponse(stream, 200, "OK", "application/json", _stateProvider().ToJson());
                 return;
             }
 
-            if (method == "POST" && path == "/command")
+            if (req.Method == "POST" && req.Path == "/command")
             {
-                HandleCommand(stream, body);
+                req.Headers.TryGetValue("Content-Type", out var contentType);
+                if (!RerunControlHttpParser.IsJsonContentType(contentType))
+                {
+                    Interlocked.Increment(ref _rejectedRequestCount);
+                    WriteResponse(stream, 415, "Unsupported Media Type", "application/json",
+                        "{\"ok\":false,\"error\":\"Content-Type must be application/json.\"}");
+                    return;
+                }
+
+                HandleCommand(stream, req.Body);
                 return;
             }
 
             WriteResponse(stream, 404, "Not Found", "text/plain", "Not found.");
+        }
+
+        private bool IsAuthorized(RerunControlHttpRequest req, bool allowQueryToken)
+        {
+            var expected = SessionToken;
+            if (string.IsNullOrEmpty(expected))
+                return false;
+
+            if (req.Headers.TryGetValue("X-Rerun-Control-Token", out var headerToken)
+                && RerunControlHttpParser.FixedTimeTokenEquals(expected, headerToken))
+                return true;
+
+            if (req.Headers.TryGetValue("Authorization", out var authHeader)
+                && authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                var bearer = authHeader.Substring("Bearer ".Length).Trim();
+                if (RerunControlHttpParser.FixedTimeTokenEquals(expected, bearer))
+                    return true;
+            }
+
+            if (allowQueryToken)
+            {
+                var queryToken = RerunControlHttpParser.TryGetQueryParam(req.Query, "token");
+                if (RerunControlHttpParser.FixedTimeTokenEquals(expected, queryToken))
+                    return true;
+            }
+
+            return false;
         }
 
         private void HandleCommand(Stream stream, string body)
@@ -225,41 +416,6 @@ namespace Unity.RerunSDK.Unity.Control
             WriteResponse(stream, 200, "OK", "application/json", _stateProvider().ToJson());
         }
 
-        private static int ReadContentLength(StreamReader reader)
-        {
-            var contentLength = 0;
-            string line;
-            while (!string.IsNullOrEmpty(line = reader.ReadLine()))
-            {
-                var colon = line.IndexOf(':');
-                if (colon <= 0) continue;
-                var name = line.Substring(0, colon).Trim();
-                if (!string.Equals(name, "Content-Length", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                int.TryParse(line.Substring(colon + 1).Trim(), out contentLength);
-            }
-
-            return contentLength;
-        }
-
-        private static string ReadBody(TextReader reader, int contentLength)
-        {
-            if (contentLength <= 0)
-                return string.Empty;
-
-            var buffer = new char[contentLength];
-            var read = 0;
-            while (read < contentLength)
-            {
-                var n = reader.Read(buffer, read, contentLength - read);
-                if (n <= 0) break;
-                read += n;
-            }
-
-            return new string(buffer, 0, read);
-        }
-
         private static void WriteResponse(Stream stream, int status, string reason, string contentType, string body)
         {
             var bodyBytes = System.Text.Encoding.UTF8.GetBytes(body ?? "");
@@ -267,10 +423,18 @@ namespace Unity.RerunSDK.Unity.Control
                 $"HTTP/1.1 {status} {reason}\r\n" +
                 $"Content-Type: {contentType}\r\n" +
                 $"Content-Length: {bodyBytes.Length}\r\n" +
+                "Cache-Control: no-store\r\n" +
+                "Referrer-Policy: no-referrer\r\n" +
+                "X-Content-Type-Options: nosniff\r\n" +
                 "Connection: close\r\n\r\n";
             var headerBytes = System.Text.Encoding.ASCII.GetBytes(header);
             stream.Write(headerBytes, 0, headerBytes.Length);
             stream.Write(bodyBytes, 0, bodyBytes.Length);
+        }
+
+        private static string RenderHtmlPage(string token)
+        {
+            return HtmlPage.Replace("__RERUN_CONTROL_TOKEN__", Escape(token));
         }
         /// <summary>
         /// Handles the IsBenignClientDisconnect workflow for this component.
@@ -328,11 +492,12 @@ namespace Unity.RerunSDK.Unity.Control
   <button onclick=""refresh()"">Refresh</button>
   <pre id=""state""></pre>
   <script>
+    const controlToken = '__RERUN_CONTROL_TOKEN__';
     const knownActionIds = ['reset_pose','set_color_green','set_color_red','set_color_blue','scale_down','scale_up','scale_reset'];
     let latestState = null;
 
     async function refresh(){
-      latestState = await (await fetch('/state')).json();
+      latestState = await (await fetch('/state',{headers:{'X-Rerun-Control-Token':controlToken}})).json();
       state.textContent = JSON.stringify(latestState, null, 2);
       renderActions(latestState);
       renderParameters(latestState);
@@ -380,7 +545,7 @@ namespace Unity.RerunSDK.Unity.Control
     }
 
     async function cmd(body){
-      await fetch('/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      await fetch('/command',{method:'POST',headers:{'Content-Type':'application/json','X-Rerun-Control-Token':controlToken},body:JSON.stringify(body)});
       refresh();
     }
 

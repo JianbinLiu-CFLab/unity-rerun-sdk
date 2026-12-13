@@ -18,6 +18,10 @@ namespace Unity.RerunSDK.Unity
     {
         /// <summary>Maximum number of warning messages forwarded to Rerun per frame.</summary>
         private const int MaxWarningsPerFrame = 10;
+        /// <summary>Maximum number of queued warning messages buffered between frames.</summary>
+        private const int MaxPendingWarnings = 128;
+        /// <summary>Maximum number of queued control commands awaiting main-thread application.</summary>
+        private const int MaxPendingCommands = 64;
 
         [SerializeField, Tooltip("Target RerunManager for command logs and metrics.")]
         private RerunManager _manager;
@@ -25,11 +29,14 @@ namespace Unity.RerunSDK.Unity
         [SerializeField, Tooltip("Transform controlled by the sidecar panel.")]
         private Transform _target;
 
-        [SerializeField, Tooltip("Preferred loopback port. If unavailable, a random free port is used.")]
+        [SerializeField, Tooltip("Preferred loopback port. Use 0 for an ephemeral port; falls back to free port if unavailable.")]
         private int _preferredPort = 18765;
 
-        [SerializeField, Tooltip("Start the sidecar control server when this component is enabled.")]
-        private bool _startOnEnable = true;
+        [SerializeField, Tooltip("Start the sidecar control server when this component is enabled. Disabled by default for security.")]
+        private bool _startOnEnable = false;
+
+        [SerializeField, Tooltip("Allow starting the sidecar control server in standalone Player builds (Editor-only by default).")]
+        private bool _allowInStandalonePlayer = false;
 
         [SerializeField, Tooltip("Current control URL. Read-only at runtime.")]
         private string _controlUrl = "";
@@ -46,6 +53,7 @@ namespace Unity.RerunSDK.Unity
         private string _lastCommand = "";
 
         public string ControlUrl => _controlUrl;
+        public string AuthorizedControlUrl => _server != null ? _server.AuthorizedControlUrl : "";
         public int CommandCount => _commandCount;
 
         private void Awake()
@@ -84,12 +92,20 @@ namespace Unity.RerunSDK.Unity
             if (_server != null && _server.IsRunning)
                 return;
 
+#if !UNITY_EDITOR
+            if (!_allowInStandalonePlayer)
+            {
+                Debug.LogWarning("[RerunControl] Sidecar control server is disabled in standalone builds unless _allowInStandalonePlayer is enabled.");
+                return;
+            }
+#endif
+
             _server = new RerunControlServer(GetStateSnapshot, EnqueueCommand);
             _server.Warning += EnqueueWarning;
             _server.Start(Mathf.Max(0, _preferredPort));
             _controlUrl = _server.ControlUrl;
             RefreshState();
-            LogText($"Control server started at {_controlUrl}", "INFO");
+            LogText($"Authenticated control server started at {_controlUrl}", "INFO");
         }
         /// <summary>
         /// Handles the StopServer workflow for this component.
@@ -111,6 +127,8 @@ namespace Unity.RerunSDK.Unity
         {
             lock (_gate)
             {
+                if (_pendingCommands.Count >= MaxPendingCommands)
+                    return RerunControlCommandResult.Failure("Control command queue is full.");
                 _pendingCommands.Enqueue(command);
             }
             return RerunControlCommandResult.Success();
@@ -120,7 +138,8 @@ namespace Unity.RerunSDK.Unity
         {
             lock (_gate)
             {
-                _pendingWarnings.Enqueue(message);
+                if (_pendingWarnings.Count < MaxPendingWarnings)
+                    _pendingWarnings.Enqueue(message);
             }
         }
 

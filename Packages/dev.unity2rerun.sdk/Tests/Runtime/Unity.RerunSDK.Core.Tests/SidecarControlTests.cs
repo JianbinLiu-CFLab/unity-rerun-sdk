@@ -129,6 +129,7 @@ public class SidecarControlTests
         state.ControlUrl = server.ControlUrl;
 
         using var http = new HttpClient();
+        http.DefaultRequestHeaders.Add("X-Rerun-Control-Token", server.SessionToken);
         var stateJson = await http.GetStringAsync(server.ControlUrl + "state");
         Assert.Contains("\"controlUrl\":\"" + server.ControlUrl + "\"", stateJson);
 
@@ -160,7 +161,7 @@ public class SidecarControlTests
         state.ControlUrl = server.ControlUrl;
 
         using var http = new HttpClient();
-        var html = await http.GetStringAsync(server.ControlUrl);
+        var html = await http.GetStringAsync(server.AuthorizedControlUrl);
 
         Assert.Contains("renderActions", html);
         Assert.Contains("renderParameters", html);
@@ -168,6 +169,7 @@ public class SidecarControlTests
         Assert.Contains("state.parameters", html);
         Assert.Contains("scale_up", html);
         Assert.Contains("set_color_red", html);
+        Assert.Contains(server.SessionToken, html);
     }
 
     [Fact]

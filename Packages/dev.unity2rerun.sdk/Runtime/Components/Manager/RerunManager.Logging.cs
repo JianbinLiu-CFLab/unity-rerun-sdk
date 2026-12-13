@@ -66,6 +66,12 @@ namespace Unity.RerunSDK.Unity
         {
             if (_runtime == null || !IsRecording) return;
             if (encodedBytes == null || encodedBytes.Length == 0) return;
+            if (_outputMode == RerunOutputMode.LiveOnly
+                && _grpcClient != null
+                && !_grpcClient.ShouldAcceptBeforeEncode(Math.Max(1024L, encodedBytes.LongLength)))
+            {
+                return;
+            }
 
             var snapshot = _runtime.CaptureTimelineSnapshot();
             _backend.Write(_encoder.EncodeEncodedImageMessage(
@@ -189,6 +195,12 @@ namespace Unity.RerunSDK.Unity
         {
             if (_runtime == null || !IsRecording) return;
             if (positions == null || positions.Count == 0) return;
+            if (_outputMode == RerunOutputMode.LiveOnly
+                && _grpcClient != null
+                && !_grpcClient.ShouldAcceptBeforeEncode(Math.Max(1024L, (long)positions.Count * 32L)))
+            {
+                return;
+            }
 
             var colors = new Color[positions.Count];
             var radii = new float[positions.Count];
@@ -211,6 +223,12 @@ namespace Unity.RerunSDK.Unity
         {
             if (_runtime == null || !IsRecording) return;
             if (positions == null || positions.Count == 0) return;
+            if (_outputMode == RerunOutputMode.LiveOnly
+                && _grpcClient != null
+                && !_grpcClient.ShouldAcceptBeforeEncode(Math.Max(1024L, (long)positions.Count * 32L)))
+            {
+                return;
+            }
 
             if (colors != null && colors.Count != positions.Count && !_warnedPoints3DColorLengthMismatch)
             {

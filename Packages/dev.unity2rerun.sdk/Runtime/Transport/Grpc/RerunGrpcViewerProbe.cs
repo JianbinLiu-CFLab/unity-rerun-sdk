@@ -4,28 +4,190 @@
 // Module: Runtime/Transport/Grpc
 // Purpose: Streams encoded Rerun messages to a live Rerun Viewer over Grpc.
 
+#nullable disable
+
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Threading;
 
 namespace Unity.RerunSDK.Transport.Grpc
 {
     /// <summary>
-    /// Provides Rerun Grpc Viewer Probe support for Unity2Rerun.
+    /// Verifies HTTP/2 gRPC protocol readiness (and optional TLS certificate pinning) for a Rerun Viewer endpoint.
     /// </summary>
     internal static class RerunGrpcViewerProbe
     {
-        /// TCP-level probe only - confirms port is open, does not verify Grpc.
-        /// The actual Grpc handshake is deferred to RerunGrpcClient's background reconnect.
-        public static bool IsViewerListening(string grpcAddress, int timeoutMs = 500)
-        {
-            return IsPortOpen(grpcAddress, Math.Max(1, timeoutMs));
-        }
+        // Standard RFC 7540 HTTP/2 client connection preface + empty SETTINGS frame (9 bytes).
+        private static readonly byte[] Http2ClientPrefaceAndSettings = BuildPrefaceAndSettings();
+
         /// <summary>
-        /// Handles the IsPortOpenStatic workflow for this component.
+        /// Probes whether an HTTP/2 gRPC endpoint (not a bare TCP listener) is responding on the target address.
+        /// </summary>
+        public static bool IsViewerListening(
+            string grpcAddress,
+            int timeoutMs = 500,
+            string expectedServerCertSha256 = null)
+        {
+            return ProbeHttp2Endpoint(grpcAddress, Math.Max(50, timeoutMs), expectedServerCertSha256);
+        }
+
+        /// <summary>
+        /// Checks only raw TCP port openness (for port availability diagnostics, not viewer authentication).
         /// </summary>
         internal static bool IsPortOpenStatic(string grpcAddress, int timeoutMs)
         {
-            return IsPortOpen(grpcAddress, timeoutMs);
+            return IsPortOpen(grpcAddress, Math.Max(1, timeoutMs));
+        }
+
+        /// <summary>
+        /// Allocates a currently unused ephemeral loopback port for launching an owned Viewer instance.
+        /// </summary>
+        internal static int FindAvailableLoopbackPort()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            try
+            {
+                listener.Start();
+                return ((IPEndPoint)listener.LocalEndpoint).Port;
+            }
+            finally
+            {
+                listener.Stop();
+            }
+        }
+
+        /// <summary>
+        /// Validates an X.509 certificate against an expected hex SHA-256 fingerprint (case-insensitive, colons/spaces ignored).
+        /// </summary>
+        internal static bool VerifyCertificatePin(X509Certificate certificate, string expectedSha256)
+        {
+            if (certificate == null || string.IsNullOrWhiteSpace(expectedSha256))
+                return false;
+
+            var normalizedExpected = NormalizeHexPin(expectedSha256);
+            if (normalizedExpected.Length != 64)
+                return false;
+
+            byte[] certHash;
+            using (var sha = SHA256.Create())
+            {
+                certHash = sha.ComputeHash(certificate.GetRawCertData());
+            }
+
+            var actualHex = BitConverter.ToString(certHash).Replace("-", "").ToUpperInvariant();
+            var diff = actualHex.Length ^ normalizedExpected.Length;
+            for (var i = 0; i < actualHex.Length && i < normalizedExpected.Length; i++)
+                diff |= actualHex[i] ^ normalizedExpected[i];
+            return diff == 0;
+        }
+
+        internal static string NormalizeHexPin(string pin)
+        {
+            if (string.IsNullOrWhiteSpace(pin))
+                return "";
+
+            var sb = new StringBuilder(64);
+            for (var i = 0; i < pin.Length; i++)
+            {
+                var c = pin[i];
+                if (c == ':' || c == '-' || char.IsWhiteSpace(c))
+                    continue;
+                sb.Append(char.ToUpperInvariant(c));
+            }
+            return sb.ToString();
+        }
+
+        private static bool ProbeHttp2Endpoint(string grpcAddress, int timeoutMs, string expectedServerCertSha256)
+        {
+            if (!Uri.TryCreate(grpcAddress, UriKind.Absolute, out var uri))
+                return false;
+
+            var isTls = string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase);
+            if (!isTls && !string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var port = uri.Port > 0 ? uri.Port : (isTls ? 443 : 80);
+
+            try
+            {
+                using var client = new TcpClient();
+                var result = client.BeginConnect(uri.Host, port, null, null);
+                if (!result.AsyncWaitHandle.WaitOne(TimeSpan.FromMilliseconds(timeoutMs)))
+                    return false;
+
+                client.EndConnect(result);
+                client.ReceiveTimeout = timeoutMs;
+                client.SendTimeout = timeoutMs;
+
+                using var networkStream = client.GetStream();
+                Stream transportStream = networkStream;
+                SslStream sslStream = null;
+                try
+                {
+                    if (isTls)
+                    {
+                        var pin = expectedServerCertSha256;
+                        sslStream = new SslStream(
+                            networkStream,
+                            leaveInnerStreamOpen: true,
+                            (sender, cert, chain, sslErrors) =>
+                            {
+                                if (!string.IsNullOrWhiteSpace(pin))
+                                    return VerifyCertificatePin(cert, pin);
+                                return sslErrors == SslPolicyErrors.None;
+                            });
+                        var authOptions = new SslClientAuthenticationOptions
+                        {
+                            TargetHost = uri.Host,
+                            ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http2 }
+                        };
+                        using var tlsCts = new CancellationTokenSource(timeoutMs);
+                        sslStream.AuthenticateAsClientAsync(authOptions, tlsCts.Token).GetAwaiter().GetResult();
+                        transportStream = sslStream;
+                    }
+
+                    transportStream.Write(Http2ClientPrefaceAndSettings, 0, Http2ClientPrefaceAndSettings.Length);
+                    transportStream.Flush();
+
+                    // Read 9-byte HTTP/2 frame header; server MUST respond with a SETTINGS frame (type 0x04, stream 0).
+                    var frameHeader = new byte[9];
+                    var totalRead = 0;
+                    while (totalRead < frameHeader.Length)
+                    {
+                        var read = transportStream.Read(frameHeader, totalRead, frameHeader.Length - totalRead);
+                        if (read <= 0)
+                            return false;
+                        totalRead += read;
+                    }
+
+                    var payloadLen = (frameHeader[0] << 16) | (frameHeader[1] << 8) | frameHeader[2];
+                    var frameType = frameHeader[3];
+                    var streamId = ((frameHeader[5] & 0x7F) << 24)
+                        | (frameHeader[6] << 16)
+                        | (frameHeader[7] << 8)
+                        | frameHeader[8];
+
+                    return frameType == 0x04
+                        && streamId == 0
+                        && payloadLen <= 16384
+                        && (payloadLen % 6) == 0;
+                }
+                finally
+                {
+                    sslStream?.Dispose();
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static bool IsPortOpen(string grpcAddress, int timeoutMs)
@@ -51,6 +213,16 @@ namespace Unity.RerunSDK.Transport.Grpc
             {
                 return false;
             }
+        }
+
+        private static byte[] BuildPrefaceAndSettings()
+        {
+            var preface = System.Text.Encoding.ASCII.GetBytes("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+            var buffer = new byte[preface.Length + 9];
+            Buffer.BlockCopy(preface, 0, buffer, 0, preface.Length);
+            // Empty SETTINGS frame: length=0 (3 bytes), type=0x04, flags=0x00, streamId=0 (4 bytes)
+            buffer[preface.Length + 3] = 0x04;
+            return buffer;
         }
     }
 }

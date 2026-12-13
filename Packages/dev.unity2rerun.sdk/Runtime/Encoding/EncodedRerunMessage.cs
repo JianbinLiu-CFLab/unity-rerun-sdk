@@ -6,11 +6,24 @@
 
 #nullable enable
 
+using System;
+
 namespace Unity.RerunSDK.Encoding
 {
+    /// <summary>
+    /// Selects which wire representations ManagedRerunEncoder allocates so LiveOnly and FileOnly do not retain unused payloads.
+    /// </summary>
+    [Flags]
+    internal enum RerunPayloadTargets
+    {
+        Rrd = 1,
+        Grpc = 2,
+        Both = Rrd | Grpc
+    }
+
     /// Transport envelope for a single Rerun message.
-    /// Carries both the RRD inner payload (for .rrd file writing)
-    /// and the Grpc outer LogMsg oneof (for live transport).
+    /// Carries the RRD inner payload (for .rrd file writing)
+    /// and/or the Grpc outer LogMsg oneof (for live transport).
     internal readonly struct EncodedRerunMessage
     {
         /// RRD message kind: SetStoreInfo=1, ArrowMsg=2.
@@ -31,6 +44,12 @@ namespace Unity.RerunSDK.Encoding
         /// Manifest metadata for ArrowMsg chunks, filled by the encoder side.
         public RrdManifestChunkInfo? ManifestChunkInfo { get; }
 
+        /// <summary>
+        /// Total retained byte count across both payload buffers.
+        /// </summary>
+        public long EstimatedRetainedBytes =>
+            (RrdPayload?.LongLength ?? 0L) + (GrpcLogMsgBytes?.LongLength ?? 0L);
+
         public EncodedRerunMessage(
             ulong rrdKind,
             byte[] rrdPayload,
@@ -45,6 +64,20 @@ namespace Unity.RerunSDK.Encoding
             IsStoreInfo = isStoreInfo;
             IsStatic = isStatic;
             ManifestChunkInfo = manifestChunkInfo;
+        }
+
+        /// <summary>
+        /// Returns a projection that drops RRD payload and manifest metadata before live queue retention.
+        /// </summary>
+        public EncodedRerunMessage WithoutRrdPayload()
+        {
+            return new EncodedRerunMessage(
+                RrdKind,
+                Array.Empty<byte>(),
+                GrpcLogMsgBytes ?? Array.Empty<byte>(),
+                IsStoreInfo,
+                IsStatic,
+                manifestChunkInfo: null);
         }
     }
 }

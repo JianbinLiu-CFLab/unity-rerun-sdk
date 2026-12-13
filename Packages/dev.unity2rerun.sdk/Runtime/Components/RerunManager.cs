@@ -68,6 +68,27 @@ namespace Unity.RerunSDK.Unity
         [SerializeField, Tooltip("Maximum live message queue size before dropping.")]
         private int _maxLiveQueueMessages = 2048;
 
+        [SerializeField, Tooltip("Maximum live message queue retained bytes before dropping.")]
+        private long _maxLiveQueueBytes = RerunGrpcClient.DefaultMaxQueueBytes;
+
+        [SerializeField, Tooltip("Maximum single live message size in bytes before dropping.")]
+        private long _maxLiveSingleMessageBytes = RerunGrpcClient.DefaultMaxSingleMessageBytes;
+
+        [SerializeField, Tooltip("Per-message live gRPC write deadline in milliseconds before reconnecting.")]
+        private int _liveWriteTimeoutMs = RerunGrpcClient.DefaultWriteTimeoutMs;
+
+        [SerializeField, Tooltip("Allow attaching to an already-running Viewer on the configured endpoint instead of launching an owned ephemeral Viewer.")]
+        private bool _allowAttachToExistingViewer = false;
+
+        [SerializeField, Tooltip("Allow plaintext rerun+http:// endpoints for non-loopback hosts (disabled by default; require rerun+https:// for remote peers).")]
+        private bool _allowInsecureRemoteEndpoint = false;
+
+        [SerializeField, Tooltip("Optional Bearer capability token sent in gRPC Authorization metadata.")]
+        private string _liveAuthToken = "";
+
+        [SerializeField, Tooltip("Optional hex SHA-256 server certificate fingerprint required for rerun+https:// peers.")]
+        private string _liveExpectedServerCertSha256 = "";
+
         private RerunRuntime _runtime;
         private IRerunBackend _backend;
         private ManagedRerunEncoder _encoder;
