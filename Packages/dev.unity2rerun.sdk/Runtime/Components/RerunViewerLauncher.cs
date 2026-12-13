@@ -116,23 +116,21 @@ namespace Unity.RerunSDK.Unity
                 Debug.Log($"[Rerun] Launched Viewer: {cmd} {args} (pid={_ownedProcess.Id})");
 
                 var processExitedCleanly = false;
-                var attempts = Math.Max(1, launchTimeoutMs / 100);
-                for (int i = 0; i < attempts; i++)
-                {
-                    if (RerunGrpcViewerProbe.IsViewerListening(
-                            endpoint.GrpcAddress,
-                            timeoutMs: 500,
-                            expectedServerCertSha256: expectedServerCertSha256))
+                var ready = RerunGrpcViewerProbe.WaitForViewerReady(
+                    probeTimeoutMs => RerunGrpcViewerProbe.IsViewerListening(
+                        endpoint.GrpcAddress,
+                        timeoutMs: probeTimeoutMs,
+                        expectedServerCertSha256: expectedServerCertSha256),
+                    totalTimeoutMs: Math.Max(50, launchTimeoutMs),
+                    shouldAbort: () =>
                     {
-                        Debug.Log($"[Rerun] Verified HTTP/2 Viewer ready on {endpoint.GrpcAddress}");
-                        return true;
-                    }
-                    if (_ownedProcess.HasExited)
-                    {
+                        if (_ownedProcess == null || !_ownedProcess.HasExited)
+                            return false;
+
                         if (_ownedProcess.ExitCode != 0)
                         {
                             Debug.LogWarning($"[Rerun] Viewer process exited before HTTP/2 Grpc opened (exit={_ownedProcess.ExitCode})");
-                            return false;
+                            return true;
                         }
 
                         if (!processExitedCleanly)
@@ -140,11 +138,18 @@ namespace Unity.RerunSDK.Unity
                             Debug.Log("[Rerun] Viewer launcher process exited cleanly; continuing HTTP/2 probe.");
                             processExitedCleanly = true;
                         }
-                    }
-                    Thread.Sleep(100);
+                        return false;
+                    },
+                    maxProbeTimeoutMs: 500,
+                    pollIntervalMs: 50);
+
+                if (ready)
+                {
+                    Debug.Log($"[Rerun] Verified HTTP/2 Viewer ready on {endpoint.GrpcAddress}");
+                    return true;
                 }
 
-                Debug.LogWarning($"[Rerun] Viewer process started but HTTP/2 Grpc did not open in {launchTimeoutMs}ms");
+                Debug.LogWarning($"[Rerun] Viewer process started but HTTP/2 Grpc did not open within {launchTimeoutMs}ms deadline");
                 return false;
             }
             catch (Exception ex)

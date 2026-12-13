@@ -40,7 +40,7 @@ namespace Unity.RerunSDK.Core
         {
             _options = options ?? throw new ArgumentNullException(nameof(options));
             _options.Validate();
-            _encoder = new ManagedRerunEncoder(_options.RecordingCompression);
+            _encoder = new ManagedRerunEncoder(_options.RecordingCompression, RerunPayloadTargets.Rrd);
 
             try
             {

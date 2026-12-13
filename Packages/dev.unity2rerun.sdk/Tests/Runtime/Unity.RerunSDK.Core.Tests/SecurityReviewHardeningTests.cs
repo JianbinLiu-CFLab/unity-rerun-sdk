@@ -19,6 +19,8 @@ using System.Threading.Tasks;
 using Grpc.Core;
 using Unity.RerunSDK.Core;
 using Unity.RerunSDK.Encoding;
+using Unity.RerunSDK.IO.Rrd;
+using Unity.RerunSDK.Transport;
 using Unity.RerunSDK.Transport.Grpc;
 using Unity.RerunSDK.Unity.Control;
 using Xunit;
@@ -344,6 +346,8 @@ public sealed class SecurityReviewHardeningTests
 
         var stats = client.GetStatsSnapshot();
         Assert.True(stats.ReconnectCount >= 1, "Expected stalled write to trigger reconnect.");
+        Assert.True(stats.WriteTimeoutCount >= 1, "Expected stalled write to increment WriteTimeoutCount.");
+        Assert.Equal(0L, stats.DroppedCount);
         Assert.True(openCount >= 2, $"Expected at least 2 stream attempts, got {openCount}.");
     }
 
@@ -359,6 +363,14 @@ public sealed class SecurityReviewHardeningTests
         Assert.Null(liveMsg.ManifestChunkInfo);
         Assert.NotEmpty(liveMsg.GrpcLogMsgBytes);
 
+        var fileEncoder = new ManagedRerunEncoder(RerunRecordingCompression.None, RerunPayloadTargets.Rrd);
+        var fileMsg = fileEncoder.EncodeScalarMessage(
+            "rec", "app", "metrics/file_only", 42.0,
+            new[] { new RerunTimelineEntry("tick", 1, RerunTimelineKind.Sequence) });
+        Assert.NotEmpty(fileMsg.RrdPayload);
+        Assert.NotNull(fileMsg.ManifestChunkInfo);
+        Assert.Empty(fileMsg.GrpcLogMsgBytes);
+
         var bothEncoder = new ManagedRerunEncoder(RerunRecordingCompression.None, RerunPayloadTargets.Both);
         var bothMsg = bothEncoder.EncodeEncodedImageMessage(
             "rec", "app", "camera/rgb", new byte[4096], "image/jpeg",
@@ -370,6 +382,111 @@ public sealed class SecurityReviewHardeningTests
         client.Write(bothMsg);
         // QueuedBytes must reflect ONLY GrpcLogMsgBytes, NOT RrdPayload + GrpcLogMsgBytes.
         Assert.Equal(bothMsg.GrpcLogMsgBytes.LongLength, client.QueuedBytes);
+    }
+
+    [Fact]
+    public void LiveBackendInit_FileAndLivePreservesRrdOnLiveInitError_AndLiveOnlyFailsClosed()
+    {
+        var cleanupCalls = 0;
+        var warnings = new List<string>();
+
+        // 1. FileAndLive with rejected plaintext remote endpoint must NOT kill RRD recording.
+        var fileAndLiveResult = RerunLiveBackendInit.Initialize(
+            RerunOutputMode.FileAndLive,
+            createLiveBackend: () =>
+            {
+                var remotePlain = RerunGrpcEndpoint.Parse("rerun+http://10.0.0.5:9876/proxy");
+                remotePlain.ValidateTransportSecurity(allowInsecureRemote: false);
+                return null;
+            },
+            cleanupFailedLive: () => cleanupCalls++,
+            logWarning: warnings.Add);
+
+        Assert.Null(fileAndLiveResult.LiveBackend);
+        Assert.Equal(RerunLiveState.Failed, fileAndLiveResult.LiveState);
+        Assert.Equal(RerunPayloadTargets.Rrd, fileAndLiveResult.PayloadTargets);
+        Assert.Equal(1, cleanupCalls);
+        Assert.Single(warnings);
+
+        // Verify the degraded Rrd-only encoder still writes a complete, inspectable RRD file.
+        var tempPath = Path.Combine(Path.GetTempPath(), $"rerun_f1_fallback_{Guid.NewGuid():N}.rrd");
+        try
+        {
+            var encoder = new ManagedRerunEncoder(RerunRecordingCompression.None, fileAndLiveResult.PayloadTargets);
+            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.Read))
+            using (var writer = new RrdWriter(fs))
+            {
+                var fileBackend = new RrdRerunBackend(writer);
+                using var runtime = new RerunRuntime("f1_test", fileBackend);
+                runtime.Start();
+                fileBackend.Write(encoder.EncodeSetStoreInfoMessage(runtime.RecordingId, "f1_test"));
+                fileBackend.Write(encoder.EncodeScalarMessage(
+                    runtime.RecordingId, "f1_test", "metrics/fallback", 3.5,
+                    runtime.CaptureTimelineSnapshot().ToEntries()));
+                runtime.Stop();
+            }
+
+            var inspection = RrdInspector.InspectBytes(File.ReadAllBytes(tempPath), tempPath);
+            Assert.True(inspection.SawStreamFooter);
+            Assert.Equal(1, inspection.ArrowMsgCount);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+                File.Delete(tempPath);
+        }
+
+        // 2. LiveOnly with rejected plaintext remote endpoint must fail closed and run cleanup.
+        var liveOnlyCleanup = 0;
+        Assert.Throws<InvalidOperationException>(() =>
+            RerunLiveBackendInit.Initialize(
+                RerunOutputMode.LiveOnly,
+                createLiveBackend: () =>
+                {
+                    var remotePlain = RerunGrpcEndpoint.Parse("rerun+http://10.0.0.5:9876/proxy");
+                    remotePlain.ValidateTransportSecurity(allowInsecureRemote: false);
+                    return null;
+                },
+                cleanupFailedLive: () => liveOnlyCleanup++,
+                logWarning: _ => { }));
+        Assert.Equal(1, liveOnlyCleanup);
+    }
+
+    [Fact]
+    public void LiveBackendInit_ResolvesRuntimeAuthTokenFromMemoryOrEnv()
+    {
+        Assert.Equal(
+            "mem-token",
+            RerunLiveBackendInit.ResolveRuntimeAuthToken("  mem-token  ", _ => "env-token"));
+        Assert.Equal(
+            "env-token",
+            RerunLiveBackendInit.ResolveRuntimeAuthToken("  ", key => key == RerunLiveBackendInit.LiveAuthTokenEnvVar ? " env-token " : null));
+        Assert.Null(
+            RerunLiveBackendInit.ResolveRuntimeAuthToken("", _ => "   "));
+    }
+
+    [Fact]
+    public void ViewerProbe_WaitForViewerReadyEnforcesSingleWallClockDeadline()
+    {
+        var requestedTimeouts = new List<int>();
+        var sw = Stopwatch.StartNew();
+
+        var ready = RerunGrpcViewerProbe.WaitForViewerReady(
+            probeTimeoutMs =>
+            {
+                requestedTimeouts.Add(probeTimeoutMs);
+                Thread.Sleep(Math.Min(100, probeTimeoutMs));
+                return false;
+            },
+            totalTimeoutMs: 260,
+            maxProbeTimeoutMs: 500,
+            pollIntervalMs: 40);
+
+        sw.Stop();
+        Assert.False(ready);
+        Assert.NotEmpty(requestedTimeouts);
+        Assert.All(requestedTimeouts, t => Assert.InRange(t, 1, 260));
+        Assert.True(sw.ElapsedMilliseconds < 700, $"Wall-clock deadline overran: {sw.ElapsedMilliseconds}ms");
     }
 
     // ---- Helpers ----

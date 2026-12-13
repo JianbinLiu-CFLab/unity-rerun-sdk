@@ -288,12 +288,15 @@ namespace Unity.RerunSDK.Encoding
                 isStoreInfo: false, isStatic: isStatic, manifestChunkInfo: effectiveManifest);
         }
 
-        private static RrdManifestChunkInfo CreateManifestInfo(
+        private RrdManifestChunkInfo CreateManifestInfo(
             string recordingId, string applicationId,
             string entityPath, RerunTuid chunkId, bool isStatic,
             byte[] arrowIpc, Apache.Arrow.Schema schema,
             IReadOnlyList<RerunTimelineEntry> timelines)
         {
+            if ((_payloadTargets & RerunPayloadTargets.Rrd) == 0)
+                return null;
+
             return RrdManifestChunkInfo.FromSchema(
                 recordingId,
                 applicationId,

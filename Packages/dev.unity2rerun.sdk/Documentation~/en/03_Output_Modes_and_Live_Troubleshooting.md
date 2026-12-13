@@ -23,20 +23,19 @@ During Play Mode, `RerunManager` exposes a read-only Transport Health section in
 - `Supported`
 - `Running`
 - `Queue Depth`
-- `Queued Bytes`
 - `Dropped`
 - `Reconnects`
 - `Sent StoreInfo`
 - `Sent Data`
 - `Last Error`
 
-The same data is available from `RerunManager.GetTransportStatsSnapshot()`. These counters are diagnostic only; they do not change the file-first behavior of `FileAndLive`.
+`RerunManager.GetTransportStatsSnapshot()` exposes all of these counters plus `QueuedBytes` and `WriteTimeoutCount` (separate from pre-admission `DroppedCount` because timed-out writes have uncertain server delivery). Custom Inspector layout wiring for the additional security/budget fields and `QueuedBytes`/`WriteTimeoutCount` counters is tracked separately from this hardening pass. These counters are diagnostic only; they do not change the file-first behavior of `FileAndLive`.
 
 ## Live Transport Security & Backpressure
 
-- **Owned viewer & HTTP/2 readiness**: When `Auto Launch Viewer` is enabled on loopback, the launcher allocates an ephemeral loopback port for the owned Viewer process by default instead of attaching blindly to an unverified listener on port `9876`. Readiness checks perform an HTTP/2 connection preface and `SETTINGS` frame handshake (and optional TLS certificate SHA-256 pinning). Set `Allow Attach To Existing Viewer` only when attaching to a trusted already-running Viewer.
-- **Remote TLS**: Non-loopback endpoints require `rerun+https://` by default (plaintext `rerun+http://` to remote hosts is rejected unless `Allow Insecure Remote Endpoint` is explicitly enabled). Optional `Live Auth Token` (`Authorization: Bearer`) and `Live Expected Server Cert Sha256` pinning are supported on gRPC channels.
-- **Byte-bounded queue & write deadlines**: Live streaming enforces both message-count (`Max Live Queue Messages`) and retained-byte (`Max Live Queue Bytes`, `Max Live Single Message Bytes`) caps, omits RRD payloads in `LiveOnly` mode, drops RRD copies before live queuing, and cancels/reconnects stalled writes after `Live Write Timeout Ms`.
+- **Owned viewer & HTTP/2 readiness**: When `Auto Launch Viewer` is enabled on loopback, the launcher allocates an ephemeral loopback port for the owned Viewer process by default instead of attaching blindly to an unverified listener on port `9876`, using a single wall-clock startup deadline. Readiness checks verify HTTP/2 connection preface + `SETTINGS` framing (and optional TLS certificate SHA-256 pinning); note that stock local `rerun --port` CLI does not provide per-session application authentication, so HTTP/2 probing verifies protocol readiness rather than viewer application identity. Set `Allow Attach To Existing Viewer` only when attaching to a trusted already-running Viewer.
+- **Remote TLS & runtime credentials**: Non-loopback endpoints require `rerun+https://` by default (plaintext `rerun+http://` to remote hosts is rejected unless `Allow Insecure Remote Endpoint` is explicitly enabled). Optional Bearer credentials are runtime-only via `RerunManager.SetLiveAuthToken(...)` or the `UNITY2RERUN_LIVE_AUTH_TOKEN` environment variable (never serialized into `.unity` scenes or prefabs), alongside optional `Live Expected Server Cert Sha256` pinning.
+- **File-first failure boundary & byte backpressure**: In `FileAndLive` mode, live endpoint validation or viewer startup failures degrade cleanly to file-only `.rrd` recording without closing the `.rrd` stream. Live streaming enforces both message-count (`Max Live Queue Messages`) and retained-byte (`Max Live Queue Bytes`, `Max Live Single Message Bytes`) caps, omits RRD payloads and manifest construction in `LiveOnly` mode, drops RRD copies before live queuing, and cancels/reconnects stalled writes after `Live Write Timeout Ms` while tracking `WriteTimeoutCount`.
 
 ## RRD Verification
 

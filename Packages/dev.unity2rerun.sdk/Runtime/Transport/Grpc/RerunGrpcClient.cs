@@ -75,6 +75,7 @@ namespace Unity.RerunSDK.Transport.Grpc
 
         private Task? _backgroundTask;
         private long _droppedCount;
+        private long _writeTimeoutCount;
         private long _sentStoreInfoCount;
         private long _sentDataCount;
         private long _queuedDataCount;
@@ -89,6 +90,7 @@ namespace Unity.RerunSDK.Transport.Grpc
         internal Func<Metadata?, CancellationToken, Task<IWriteStreamAdapter>>? CustomStreamFactory { get; set; }
 
         public long DroppedCount => Interlocked.Read(ref _droppedCount);
+        public long WriteTimeoutCount => Interlocked.Read(ref _writeTimeoutCount);
         public long QueuedBytes => Interlocked.Read(ref _queuedDataBytes);
 
         public RerunGrpcClient(
@@ -332,6 +334,7 @@ namespace Unity.RerunSDK.Transport.Grpc
                 {
                     if (!await WriteWithDeadlineAsync(streamAdapter, storeInfo, _connectTimeoutMs, streamCts, ct).ConfigureAwait(false))
                     {
+                        Interlocked.Increment(ref _writeTimeoutCount);
                         RecordLastError(new TimeoutException($"StoreInfo replay timed out after {_connectTimeoutMs}ms."));
                         LogWarning("[RerunGrpcClient] StoreInfo replay timed out");
                         Interlocked.Increment(ref _reconnectCount);
@@ -350,6 +353,7 @@ namespace Unity.RerunSDK.Transport.Grpc
                     {
                         if (!await WriteWithDeadlineAsync(streamAdapter, msg, _writeTimeoutMs, streamCts, ct).ConfigureAwait(false))
                         {
+                            Interlocked.Increment(ref _writeTimeoutCount);
                             RecordLastError(new TimeoutException($"Live gRPC write timed out after {_writeTimeoutMs}ms."));
                             LogWarning($"[RerunGrpcClient] Live write timed out after {_writeTimeoutMs}ms; reconnecting.");
                             Interlocked.Increment(ref _reconnectCount);
@@ -497,7 +501,8 @@ namespace Unity.RerunSDK.Transport.Grpc
                 sentStoreInfoCount: Interlocked.Read(ref _sentStoreInfoCount),
                 sentDataCount: Interlocked.Read(ref _sentDataCount),
                 lastError: Volatile.Read(ref _lastError),
-                queuedBytes: Interlocked.Read(ref _queuedDataBytes));
+                queuedBytes: Interlocked.Read(ref _queuedDataBytes),
+                writeTimeoutCount: Interlocked.Read(ref _writeTimeoutCount));
         }
 
         private void SetLiveState(RerunLiveState state)

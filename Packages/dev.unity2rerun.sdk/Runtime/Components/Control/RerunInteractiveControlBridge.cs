@@ -87,6 +87,7 @@ namespace Unity.RerunSDK.Unity
         /// <summary>
         /// Handles the StartServer workflow for this component.
         /// </summary>
+        [ContextMenu("Start Control Server")]
         public void StartServer()
         {
             if (_server != null && _server.IsRunning)
@@ -110,6 +111,7 @@ namespace Unity.RerunSDK.Unity
         /// <summary>
         /// Handles the StopServer workflow for this component.
         /// </summary>
+        [ContextMenu("Stop Control Server")]
         public void StopServer()
         {
             if (_server == null)
@@ -121,6 +123,21 @@ namespace Unity.RerunSDK.Unity
             _server = null;
             _controlUrl = "";
             RefreshState();
+        }
+
+        /// <summary>
+        /// Opens the authenticated loopback control page in the local browser without writing the session token to logs or RRD output.
+        /// </summary>
+        [ContextMenu("Open Authorized Control Panel")]
+        public void OpenAuthorizedControlPanel()
+        {
+            if (string.IsNullOrEmpty(AuthorizedControlUrl))
+            {
+                Debug.LogWarning("[RerunControl] Start the control server before opening the authorized control panel.");
+                return;
+            }
+
+            Application.OpenURL(AuthorizedControlUrl);
         }
 
         private RerunControlCommandResult EnqueueCommand(RerunControlCommand command)

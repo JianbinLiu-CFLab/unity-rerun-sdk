@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Security;
@@ -36,6 +37,45 @@ namespace Unity.RerunSDK.Transport.Grpc
             string expectedServerCertSha256 = null)
         {
             return ProbeHttp2Endpoint(grpcAddress, Math.Max(50, timeoutMs), expectedServerCertSha256);
+        }
+
+        /// <summary>
+        /// Polls a viewer readiness probe under a single wall-clock deadline so total startup wait never exceeds <paramref name="totalTimeoutMs"/>.
+        /// </summary>
+        internal static bool WaitForViewerReady(
+            Func<int, bool> probeWithTimeoutMs,
+            int totalTimeoutMs,
+            Func<bool> shouldAbort = null,
+            int maxProbeTimeoutMs = 500,
+            int pollIntervalMs = 50)
+        {
+            if (probeWithTimeoutMs == null)
+                throw new ArgumentNullException(nameof(probeWithTimeoutMs));
+
+            var budgetMs = Math.Max(1, totalTimeoutMs);
+            var perProbeCap = Math.Max(1, maxProbeTimeoutMs);
+            var sleepCap = Math.Max(1, pollIntervalMs);
+            var stopwatch = Stopwatch.StartNew();
+
+            while (true)
+            {
+                var remainingMs = budgetMs - (int)stopwatch.ElapsedMilliseconds;
+                if (remainingMs <= 0)
+                    return false;
+
+                var probeBudget = Math.Min(perProbeCap, remainingMs);
+                if (probeWithTimeoutMs(probeBudget))
+                    return true;
+
+                if (shouldAbort != null && shouldAbort())
+                    return false;
+
+                remainingMs = budgetMs - (int)stopwatch.ElapsedMilliseconds;
+                if (remainingMs <= 0)
+                    return false;
+
+                Thread.Sleep(Math.Min(sleepCap, remainingMs));
+            }
         }
 
         /// <summary>

@@ -83,11 +83,11 @@ namespace Unity.RerunSDK.Unity
         [SerializeField, Tooltip("Allow plaintext rerun+http:// endpoints for non-loopback hosts (disabled by default; require rerun+https:// for remote peers).")]
         private bool _allowInsecureRemoteEndpoint = false;
 
-        [SerializeField, Tooltip("Optional Bearer capability token sent in gRPC Authorization metadata.")]
-        private string _liveAuthToken = "";
-
         [SerializeField, Tooltip("Optional hex SHA-256 server certificate fingerprint required for rerun+https:// peers.")]
         private string _liveExpectedServerCertSha256 = "";
+
+        // Runtime-only bearer capability token (never serialized into scene/prefab YAML assets).
+        private string _liveAuthToken = "";
 
         private RerunRuntime _runtime;
         private IRerunBackend _backend;
@@ -123,6 +123,15 @@ namespace Unity.RerunSDK.Unity
         {
             get => _recordingCompression;
             set => _recordingCompression = value;
+        }
+
+        /// <summary>
+        /// Sets an optional runtime-only Bearer capability token for live gRPC metadata.
+        /// Tokens are never serialized into Unity scene or prefab assets; if unset, <c>UNITY2RERUN_LIVE_AUTH_TOKEN</c> is checked.
+        /// </summary>
+        public void SetLiveAuthToken(string token)
+        {
+            _liveAuthToken = string.IsNullOrWhiteSpace(token) ? "" : token.Trim();
         }
     }
 }
