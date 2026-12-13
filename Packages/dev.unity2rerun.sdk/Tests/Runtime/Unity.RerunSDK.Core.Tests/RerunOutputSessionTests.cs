@@ -138,4 +138,47 @@ public sealed class RerunOutputSessionTests
                 File.Delete(path);
         }
     }
+
+    [Fact]
+    public void FileOnlyWritesPointsAndEncodedImage()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "unity2rerun-plan226d-archetypes-"
+            + Guid.NewGuid().ToString("N")
+            + ".rrd");
+        try
+        {
+            using (var session = new RerunOutputSession(
+                       new RerunOutputSessionOptions
+                       {
+                           ApplicationId = "plan226d-archetypes",
+                           RrdPath = path,
+                           ShutdownTimeoutMilliseconds = 5000
+                       }))
+            {
+                var snapshot = RerunTimelineSnapshot.Create(1_700_000_000_000_000_002L, 2);
+                Assert.True(session.WritePoints3D(
+                    "telemetry/plan226d/points",
+                    new[] { new RerunPoint3DValue(1, 2, 3, 0xFFFFFFFF, 0.03f) },
+                    snapshot));
+                Assert.True(session.WriteEncodedImage(
+                    "telemetry/plan226d/image",
+                    new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 },
+                    "image/jpeg",
+                    snapshot));
+                session.Stop();
+                Assert.Equal(0, session.Diagnostics.Faulted);
+            }
+
+            var inspection = RrdInspector.InspectFile(path);
+            Assert.True(inspection.SawStreamFooter);
+            Assert.Equal(2, inspection.ArrowMsgCount);
+        }
+        finally
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
 }

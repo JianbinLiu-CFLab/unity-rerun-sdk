@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -159,6 +160,60 @@ namespace Unity.RerunSDK.Core
                     qw,
                     immutableSnapshot.ToEntries()),
                 1024);
+        }
+
+        public bool WriteEncodedImage(
+            string entityPath,
+            byte[] encodedBytes,
+            string mediaType,
+            RerunTimelineSnapshot snapshot)
+        {
+            if (string.IsNullOrWhiteSpace(entityPath)
+                || encodedBytes == null
+                || encodedBytes.Length == 0
+                || snapshot == null)
+                return Reject("Entity path, image bytes, and timeline snapshot are required.");
+            var immutableSnapshot = snapshot.Clone();
+            var immutableBytes = (byte[])encodedBytes.Clone();
+            return Enqueue(
+                () => _encoder.EncodeEncodedImageMessage(
+                    _runtime.RecordingId,
+                    _options.ApplicationId,
+                    entityPath,
+                    immutableBytes,
+                    mediaType ?? string.Empty,
+                    immutableSnapshot.ToEntries()),
+                Math.Max(1024, immutableBytes.Length));
+        }
+
+        public bool WritePoints3D(
+            string entityPath,
+            IReadOnlyList<RerunPoint3DValue> points,
+            RerunTimelineSnapshot snapshot)
+        {
+            if (string.IsNullOrWhiteSpace(entityPath)
+                || points == null
+                || points.Count == 0
+                || snapshot == null)
+                return Reject("Entity path, points, and timeline snapshot are required.");
+            var immutableSnapshot = snapshot.Clone();
+            var encodedPoints = new List<RerunPoint3D>(points.Count);
+            for (var index = 0; index < points.Count; index++)
+            {
+                var point = points[index];
+                encodedPoints.Add(new RerunPoint3D(
+                    new RerunVec3(point.X, point.Y, point.Z),
+                    point.ColorRgba,
+                    point.Radius));
+            }
+            return Enqueue(
+                () => _encoder.EncodePoints3DMessage(
+                    _runtime.RecordingId,
+                    _options.ApplicationId,
+                    entityPath,
+                    encodedPoints,
+                    immutableSnapshot.ToEntries()),
+                Math.Max(1024, encodedPoints.Count * 32));
         }
 
         public void Flush()
