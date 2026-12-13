@@ -131,6 +131,36 @@ namespace Unity.RerunSDK.Core
                 1024);
         }
 
+        public bool WriteTransform3D(
+            string entityPath,
+            float tx,
+            float ty,
+            float tz,
+            float qx,
+            float qy,
+            float qz,
+            float qw,
+            RerunTimelineSnapshot snapshot)
+        {
+            if (string.IsNullOrWhiteSpace(entityPath) || snapshot == null)
+                return Reject("Entity path and timeline snapshot are required.");
+            var immutableSnapshot = snapshot.Clone();
+            return Enqueue(
+                () => _encoder.EncodeTransform3DMessage(
+                    _runtime.RecordingId,
+                    _options.ApplicationId,
+                    entityPath,
+                    tx,
+                    ty,
+                    tz,
+                    qx,
+                    qy,
+                    qz,
+                    qw,
+                    immutableSnapshot.ToEntries()),
+                1024);
+        }
+
         public void Flush()
         {
             if (!_accepting)
