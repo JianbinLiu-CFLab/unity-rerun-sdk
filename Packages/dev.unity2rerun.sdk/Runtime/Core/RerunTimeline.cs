@@ -46,6 +46,18 @@ namespace Unity.RerunSDK.Core
             = new();
 
         private long _logTick;
+
+        public RerunTimelineSnapshot()
+        {
+        }
+
+        public RerunTimelineSnapshot(IEnumerable<RerunTimelineEntry> entries)
+        {
+            if (entries == null)
+                throw new System.ArgumentNullException(nameof(entries));
+            foreach (var entry in entries)
+                Set(entry.Name, entry.Value, entry.Kind);
+        }
         /// <summary>
         /// Sets runtime input used by subsequent publishing.
         /// </summary>
@@ -64,6 +76,34 @@ namespace Unity.RerunSDK.Core
         /// Returns the current runtime value or snapshot.
         /// </summary>
         public long GetLogTick() => _logTick;
+
+        public RerunTimelineSnapshot Clone()
+        {
+            var clone = new RerunTimelineSnapshot();
+            clone._logTick = _logTick;
+            foreach (var (name, value, kind) in All())
+                clone.Set(name, value, kind);
+            return clone;
+        }
+
+        public static RerunTimelineSnapshot Create(
+            long sourceTimeNs,
+            long logTick = 0,
+            string sourceTimeline = "source_time")
+        {
+            if (string.IsNullOrWhiteSpace(sourceTimeline))
+                throw new System.ArgumentException(
+                    "Source timeline cannot be empty.",
+                    nameof(sourceTimeline));
+            var snapshot = new RerunTimelineSnapshot();
+            snapshot.Set(sourceTimeline, sourceTimeNs, RerunTimelineKind.TimestampNs);
+            if (logTick != 0)
+            {
+                snapshot.SetLogTick(logTick);
+                snapshot.Set("log_tick", logTick, RerunTimelineKind.Sequence);
+            }
+            return snapshot;
+        }
 
         public IEnumerable<(string Name, long Value, RerunTimelineKind Kind)> All()
         {
