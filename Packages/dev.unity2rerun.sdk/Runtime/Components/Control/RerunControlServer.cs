@@ -13,7 +13,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace Unity.RerunSDK.Unity.Control
 {
@@ -177,7 +176,22 @@ namespace Unity.RerunSDK.Unity.Control
 
                     var accepted = client;
                     client = null;
-                    Task.Run(() => ProcessAcceptedClient(accepted));
+                    try
+                    {
+                        var worker = new Thread(() => ProcessAcceptedClient(accepted))
+                        {
+                            IsBackground = true,
+                            Name = "RerunControlClient"
+                        };
+                        worker.Start();
+                    }
+                    catch
+                    {
+                        UntrackAndDisposeClient(accepted);
+                        try { _clientSlots.Release(); }
+                        catch (ObjectDisposedException) { }
+                        throw;
+                    }
                 }
                 catch (SocketException)
                 {
