@@ -95,4 +95,47 @@ public sealed class RerunOutputSessionTests
                 File.Delete(path);
         }
     }
+
+    [Fact]
+    public void FileOnlyWritesTransform3DWithTimelineSnapshot()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "unity2rerun-plan226c-transform-"
+            + Guid.NewGuid().ToString("N")
+            + ".rrd");
+        try
+        {
+            using (var session = new RerunOutputSession(
+                       new RerunOutputSessionOptions
+                       {
+                           ApplicationId = "plan226c-transform",
+                           RrdPath = path,
+                           ShutdownTimeoutMilliseconds = 5000
+                       }))
+            {
+                Assert.True(session.WriteTransform3D(
+                    "telemetry/plan226c/pose",
+                    1,
+                    2,
+                    3,
+                    0,
+                    0,
+                    0,
+                    1,
+                    RerunTimelineSnapshot.Create(1_700_000_000_000_000_001L, 1)));
+                session.Stop();
+                Assert.Equal(0, session.Diagnostics.Faulted);
+            }
+
+            var inspection = RrdInspector.InspectFile(path);
+            Assert.True(inspection.SawStreamFooter);
+            Assert.Equal(1, inspection.ArrowMsgCount);
+        }
+        finally
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
 }
