@@ -9,7 +9,7 @@
 
   <ItemGroup>
     <PackageReference Include="Apache.Arrow" Version="19.0.0" />
-    <PackageReference Include="Google.Protobuf" Version="3.28.3" />
+    <PackageReference Include="Google.Protobuf" Version="3.29.3" />
     <PackageReference Include="Grpc.Net.Client" Version="2.76.0" />
     <PackageReference Include="Grpc.Core.Api" Version="2.76.0" />
     <PackageReference Include="Grpc.Net.Common" Version="2.76.0" />
