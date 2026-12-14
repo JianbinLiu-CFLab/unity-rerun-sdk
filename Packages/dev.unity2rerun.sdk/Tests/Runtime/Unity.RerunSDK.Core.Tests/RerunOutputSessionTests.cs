@@ -8,9 +8,14 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
 using Apache.Arrow;
 using Apache.Arrow.Ipc;
+using Microsoft.Win32.SafeHandles;
 using Unity.RerunSDK.Core;
+using Unity.RerunSDK.Encoding;
 using Unity.RerunSDK.IO.Rrd;
 using Xunit;
 using RerunLogMsg = Rerun.LogMsg.V1Alpha1;
@@ -456,6 +461,544 @@ public sealed class RerunOutputSessionTests
         {
             if (File.Exists(path))
                 File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void StopWritesRrdFooterAndReleasesFileHandleBeforeDispose()
+    {
+        var path = CreateTempRrdPath("p202-normal-stop");
+        var renamedPath = path + ".renamed";
+        try
+        {
+            using var session = new RerunOutputSession(
+                new RerunOutputSessionOptions
+                {
+                    ApplicationId = "p202-normal-stop",
+                    RrdPath = path,
+                    ShutdownTimeoutMilliseconds = 5000
+                });
+
+            Assert.True(session.IsRunning);
+            Assert.True(session.WriteScalar(
+                "telemetry/p202/scalar",
+                42.5,
+                RerunTimelineSnapshot.Create(1_700_000_000_000_000_010L, 1)));
+            Assert.True(session.WriteTextLog(
+                "logs/p202/info",
+                "normal shutdown test",
+                "INFO",
+                RerunTimelineSnapshot.Create(1_700_000_000_000_000_011L, 2)));
+
+            session.Stop();
+
+            Assert.False(session.IsRunning);
+            var diagnostics = session.Diagnostics;
+            Assert.False(diagnostics.IsRunning);
+            Assert.False(diagnostics.StopTimedOut);
+            Assert.False(diagnostics.IsFaulted);
+            Assert.Equal(0, diagnostics.Faulted);
+            Assert.Equal(2, diagnostics.Written);
+
+            // File handle must already be closed by Stop() before Dispose() runs.
+            var inspection = RrdInspector.InspectFile(path);
+            Assert.True(inspection.SawStreamFooter);
+            Assert.Equal(2, inspection.ArrowMsgCount);
+            Assert.True(inspection.IsReleaseEvidenceAccepted);
+
+            File.Move(path, renamedPath);
+            Assert.True(File.Exists(renamedPath));
+            File.Delete(renamedPath);
+            Assert.False(File.Exists(renamedPath));
+        }
+        finally
+        {
+            TryDeleteFile(path);
+            TryDeleteFile(renamedPath);
+        }
+    }
+
+    [Fact]
+    public async Task StopTimeoutRecordsFaultAndReleasesResourcesWhenWorkerExits()
+    {
+        var path = CreateTempRrdPath("p202-stop-timeout");
+        var renamedPath = path + ".renamed";
+        using var writeEntered = new ManualResetEventSlim(false);
+        using var allowWriteToComplete = new ManualResetEventSlim(false);
+        using var backendShutdownCompleted = new ManualResetEventSlim(false);
+        BlockingRerunBackend? blockingBackend = null;
+
+        try
+        {
+            using (var session = new RerunOutputSession(
+                       new RerunOutputSessionOptions
+                       {
+                           ApplicationId = "p202-stop-timeout",
+                           RrdPath = path,
+                           ShutdownTimeoutMilliseconds = 50
+                       },
+                       stream =>
+                       {
+                           blockingBackend = new BlockingRerunBackend(
+                               new RrdRerunBackend(new RrdWriter(stream)),
+                               writeEntered,
+                               allowWriteToComplete,
+                               backendShutdownCompleted);
+                           return blockingBackend;
+                       }))
+            {
+                Assert.True(session.WriteScalar(
+                    "telemetry/p202/slow-1",
+                    1.0,
+                    RerunTimelineSnapshot.Create(1_700_000_000_000_000_020L, 1)));
+                Assert.True(writeEntered.Wait(TimeSpan.FromSeconds(5)), "Worker did not enter blocked Write.");
+
+                // Queue a second item while worker is blocked so timeout exercises abandoned-queue draining too.
+                Assert.True(session.WriteScalar(
+                    "telemetry/p202/slow-2",
+                    2.0,
+                    RerunTimelineSnapshot.Create(1_700_000_000_000_000_021L, 2)));
+
+                session.Stop();
+
+                Assert.False(session.IsRunning);
+                var timeoutDiag = session.Diagnostics;
+                Assert.False(timeoutDiag.IsRunning);
+                Assert.True(timeoutDiag.StopTimedOut);
+                Assert.True(timeoutDiag.IsFaulted);
+                Assert.Equal(1, timeoutDiag.Faulted);
+                Assert.Contains("timeout", timeoutDiag.LastError, StringComparison.OrdinalIgnoreCase);
+
+                // Must NOT have disposed backend/fileStream concurrently while Write is still blocked.
+                Assert.NotNull(blockingBackend);
+                Assert.Equal(0, blockingBackend.ShutdownCalls);
+                Assert.NotNull(blockingBackend);
+            Assert.Equal(0, blockingBackend!.DisposeCalls);
+                Assert.False(backendShutdownCompleted.IsSet);
+
+                // Release blocked worker and verify deferred cleanup completes cleanly without concurrent-dispose faults.
+                allowWriteToComplete.Set();
+                await session.WorkerTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+                Assert.True(backendShutdownCompleted.IsSet);
+                Assert.Equal(1, blockingBackend.ShutdownCalls);
+                Assert.Equal(1, blockingBackend.DisposeCalls);
+                Assert.Null(blockingBackend.WriteException);
+
+                var postExitDiag = session.Diagnostics;
+                Assert.False(postExitDiag.IsRunning);
+                Assert.True(postExitDiag.StopTimedOut);
+                Assert.True(postExitDiag.IsFaulted);
+                Assert.Equal(1, postExitDiag.Faulted);
+                Assert.Equal(1, postExitDiag.Written);
+                Assert.Equal(1, postExitDiag.Dropped);
+                Assert.Equal(0, postExitDiag.QueueDepth);
+                Assert.Equal(0, postExitDiag.QueueBytes);
+            }
+
+            var inspection = RrdInspector.InspectFile(path);
+            Assert.True(inspection.SawStreamFooter);
+            Assert.Equal(1, inspection.ArrowMsgCount);
+            Assert.True(inspection.IsReleaseEvidenceAccepted);
+
+            File.Move(path, renamedPath);
+            Assert.True(File.Exists(renamedPath));
+            File.Delete(renamedPath);
+            Assert.False(File.Exists(renamedPath));
+        }
+        finally
+        {
+            allowWriteToComplete.Set();
+            TryDeleteFile(path);
+            TryDeleteFile(renamedPath);
+        }
+    }
+
+    [Fact]
+    public void StopTimeoutStillCleansUpFileHandleAfterCallerDropsSessionReference()
+    {
+        var path = CreateTempRrdPath("p202-dropped-ref");
+        var renamedPath = path + ".renamed";
+        using var writeEntered = new ManualResetEventSlim(false);
+        using var allowWriteToComplete = new ManualResetEventSlim(false);
+        using var backendShutdownCompleted = new ManualResetEventSlim(false);
+        using var backendDisposed = new ManualResetEventSlim(false);
+
+        try
+        {
+            var (backend, fileHandle) = StartTimeoutAndDropSession(
+                path,
+                writeEntered,
+                allowWriteToComplete,
+                backendShutdownCompleted,
+                backendDisposed);
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            Assert.Equal(0, backend.DisposeCalls);
+            Assert.False(fileHandle.IsClosed);
+
+            // Unblock worker after caller has dropped all strong references to RerunOutputSession.
+            allowWriteToComplete.Set();
+            Assert.True(backendShutdownCompleted.Wait(TimeSpan.FromSeconds(5)), "Deferred worker shutdown did not complete.");
+            Assert.True(backendDisposed.Wait(TimeSpan.FromSeconds(5)), "Deferred backend disposal did not complete.");
+
+            WaitUntilHandleClosed(fileHandle, TimeSpan.FromSeconds(5));
+            Assert.True(fileHandle.IsClosed);
+
+            var inspection = RrdInspector.InspectFile(path);
+            Assert.True(inspection.SawStreamFooter);
+            Assert.Equal(1, inspection.ArrowMsgCount);
+            Assert.True(inspection.IsReleaseEvidenceAccepted);
+
+            File.Move(path, renamedPath);
+            Assert.True(File.Exists(renamedPath));
+            File.Delete(renamedPath);
+            Assert.False(File.Exists(renamedPath));
+
+            Assert.Equal(1, backend.ShutdownCalls);
+            Assert.Equal(1, backend.DisposeCalls);
+            Assert.Null(backend.WriteException);
+        }
+        finally
+        {
+            allowWriteToComplete.Set();
+            TryDeleteFile(path);
+            TryDeleteFile(renamedPath);
+        }
+    }
+
+    [Fact]
+    public async Task RepeatedDisposeIsIdempotentAfterNormalStopAndAfterStopTimeout()
+    {
+        // Case 1: normal Stop + repeated Dispose
+        var normalPath = CreateTempRrdPath("p202-dispose-normal");
+        try
+        {
+            var session = new RerunOutputSession(
+                new RerunOutputSessionOptions
+                {
+                    ApplicationId = "p202-dispose-normal",
+                    RrdPath = normalPath,
+                    ShutdownTimeoutMilliseconds = 5000
+                });
+            Assert.True(session.WriteScalar("telemetry/p202/d", 1.0, RerunTimelineSnapshot.Create(1, 1)));
+            session.Stop();
+            session.Dispose();
+            session.Dispose();
+            session.Dispose();
+            Assert.False(session.IsRunning);
+            Assert.False(session.Diagnostics.IsFaulted);
+        }
+        finally
+        {
+            TryDeleteFile(normalPath);
+        }
+
+        // Case 2: Stop timeout + repeated Dispose while worker is still blocked + Dispose after worker exits
+        var timeoutPath = CreateTempRrdPath("p202-dispose-timeout");
+        var renamedPath = timeoutPath + ".renamed";
+        using var writeEntered = new ManualResetEventSlim(false);
+        using var allowWriteToComplete = new ManualResetEventSlim(false);
+        using var backendShutdownCompleted = new ManualResetEventSlim(false);
+        BlockingRerunBackend? blockingBackend = null;
+
+        try
+        {
+            var session = new RerunOutputSession(
+                new RerunOutputSessionOptions
+                {
+                    ApplicationId = "p202-dispose-timeout",
+                    RrdPath = timeoutPath,
+                    ShutdownTimeoutMilliseconds = 50
+                },
+                stream =>
+                {
+                    blockingBackend = new BlockingRerunBackend(
+                        new RrdRerunBackend(new RrdWriter(stream)),
+                        writeEntered,
+                        allowWriteToComplete,
+                        backendShutdownCompleted);
+                    return blockingBackend;
+                });
+
+            Assert.True(session.WriteScalar("telemetry/p202/dt", 2.0, RerunTimelineSnapshot.Create(2, 2)));
+            Assert.True(writeEntered.Wait(TimeSpan.FromSeconds(5)));
+
+            session.Stop();
+            session.Dispose();
+            session.Dispose();
+            session.Dispose();
+
+            Assert.False(session.IsRunning);
+            Assert.True(session.Diagnostics.StopTimedOut);
+            Assert.True(session.Diagnostics.IsFaulted);
+            Assert.NotNull(blockingBackend);
+            Assert.Equal(0, blockingBackend!.DisposeCalls);
+
+            allowWriteToComplete.Set();
+            await session.WorkerTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+            session.Dispose();
+            session.Stop();
+
+            Assert.Equal(1, blockingBackend.ShutdownCalls);
+            Assert.Equal(1, blockingBackend.DisposeCalls);
+            Assert.Null(blockingBackend.WriteException);
+
+            File.Move(timeoutPath, renamedPath);
+            File.Delete(renamedPath);
+        }
+        finally
+        {
+            allowWriteToComplete.Set();
+            TryDeleteFile(timeoutPath);
+            TryDeleteFile(renamedPath);
+        }
+    }
+
+    [Fact]
+    public async Task WritesAfterStopAndAfterStopTimeoutAreRejected()
+    {
+        var path = CreateTempRrdPath("p202-reject-after-timeout");
+        using var writeEntered = new ManualResetEventSlim(false);
+        using var allowWriteToComplete = new ManualResetEventSlim(false);
+        using var backendShutdownCompleted = new ManualResetEventSlim(false);
+
+        try
+        {
+            using var session = new RerunOutputSession(
+                new RerunOutputSessionOptions
+                {
+                    ApplicationId = "p202-reject-after-timeout",
+                    RrdPath = path,
+                    ShutdownTimeoutMilliseconds = 50
+                },
+                stream => new BlockingRerunBackend(
+                    new RrdRerunBackend(new RrdWriter(stream)),
+                    writeEntered,
+                    allowWriteToComplete,
+                    backendShutdownCompleted));
+
+            Assert.True(session.WriteScalar("telemetry/p202/init", 1.0, RerunTimelineSnapshot.Create(1, 1)));
+            Assert.True(writeEntered.Wait(TimeSpan.FromSeconds(5)));
+
+            session.Stop();
+            Assert.False(session.IsRunning);
+            Assert.True(session.Diagnostics.StopTimedOut);
+
+            var snapshot = RerunTimelineSnapshot.Create(10, 10);
+            var points = new ThrowingPointList(8);
+            Assert.False(session.WriteScalar("telemetry/p202/s", 1.0, snapshot));
+            Assert.False(session.WriteTextLog("telemetry/p202/t", "msg", "INFO", snapshot));
+            Assert.False(session.WriteTransform3D("telemetry/p202/x", 0, 0, 0, 0, 0, 0, 1, snapshot));
+            Assert.False(session.WriteEncodedImage("telemetry/p202/i", ValidOneByOnePng, "image/png", snapshot));
+            Assert.False(session.WritePoints3D("telemetry/p202/p", points, snapshot));
+
+            Assert.Equal(0, points.IndexerCalls);
+            Assert.Equal(0, points.EnumeratorCalls);
+            Assert.Equal(1, session.Diagnostics.Queued);
+            Assert.Equal(5, session.Diagnostics.Dropped);
+
+            allowWriteToComplete.Set();
+            await session.WorkerTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            allowWriteToComplete.Set();
+            TryDeleteFile(path);
+        }
+    }
+
+    [Fact]
+    public void Lz4CompressedSessionWritesValidRrdAndReleasesFileHandle()
+    {
+        var path = CreateTempRrdPath("p202-lz4-shared-deps");
+        var renamedPath = path + ".renamed";
+        try
+        {
+            using (var session = new RerunOutputSession(
+                       new RerunOutputSessionOptions
+                       {
+                           ApplicationId = "p202-lz4-shared-deps",
+                           RrdPath = path,
+                           RecordingCompression = RerunRecordingCompression.Lz4,
+                           ShutdownTimeoutMilliseconds = 5000
+                       }))
+            {
+                var snapshot = RerunTimelineSnapshot.Create(1_700_000_000_000_000_030L, 1);
+                Assert.True(session.WriteScalar("telemetry/p202/lz4/scalar", 3.14, snapshot));
+                Assert.True(session.WritePoints3D(
+                    "telemetry/p202/lz4/points",
+                    new[] { new RerunPoint3DValue(1f, 2f, 3f, 0xFF00FF00u, 0.05f) },
+                    snapshot));
+                session.Stop();
+                Assert.False(session.IsRunning);
+                Assert.False(session.Diagnostics.IsFaulted);
+                Assert.Equal(2, session.Diagnostics.Written);
+            }
+
+            var inspection = RrdInspector.InspectFile(path);
+            Assert.True(inspection.SawStreamFooter);
+            Assert.Equal(2, inspection.ArrowMsgCount);
+            Assert.True(inspection.IsReleaseEvidenceAccepted);
+
+            File.Move(path, renamedPath);
+            Assert.True(File.Exists(renamedPath));
+            File.Delete(renamedPath);
+            Assert.False(File.Exists(renamedPath));
+        }
+        finally
+        {
+            TryDeleteFile(path);
+            TryDeleteFile(renamedPath);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (BlockingRerunBackend Backend, SafeFileHandle FileHandle) StartTimeoutAndDropSession(
+        string path,
+        ManualResetEventSlim writeEntered,
+        ManualResetEventSlim allowWriteToComplete,
+        ManualResetEventSlim backendShutdownCompleted,
+        ManualResetEventSlim backendDisposed)
+    {
+        BlockingRerunBackend? backend = null;
+        SafeFileHandle? fileHandle = null;
+        var session = new RerunOutputSession(
+            new RerunOutputSessionOptions
+            {
+                ApplicationId = "p202-dropped-ref",
+                RrdPath = path,
+                ShutdownTimeoutMilliseconds = 50
+            },
+            stream =>
+            {
+                fileHandle = stream.SafeFileHandle;
+                backend = new BlockingRerunBackend(
+                    new RrdRerunBackend(new RrdWriter(stream)),
+                    writeEntered,
+                    allowWriteToComplete,
+                    backendShutdownCompleted,
+                    backendDisposed);
+                return backend;
+            });
+
+        Assert.True(session.WriteScalar("telemetry/p202/dropped-ref", 9.0, RerunTimelineSnapshot.Create(9, 9)));
+        Assert.True(writeEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        session.Stop();
+        Assert.True(session.Diagnostics.StopTimedOut);
+        Assert.True(session.Diagnostics.IsFaulted);
+        session.Dispose();
+        return (backend!, fileHandle!);
+    }
+
+    private static void WaitUntilHandleClosed(SafeFileHandle handle, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (!handle.IsClosed && DateTime.UtcNow < deadline)
+            Thread.Sleep(10);
+
+        if (!handle.IsClosed)
+        {
+            throw new TimeoutException(
+                $"RRD file handle remained open past {timeout.TotalMilliseconds:0} ms.");
+        }
+    }
+
+    private static string CreateTempRrdPath(string prefix)
+    {
+        return Path.Combine(
+            Path.GetTempPath(),
+            $"unity2rerun-{prefix}-{Guid.NewGuid():N}.rrd");
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            return;
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    private sealed class BlockingRerunBackend : IRerunBackend, IDisposable
+    {
+        private readonly IRerunBackend _inner;
+        private readonly ManualResetEventSlim _writeEntered;
+        private readonly ManualResetEventSlim _allowWriteToComplete;
+        private readonly ManualResetEventSlim _shutdownCompleted;
+        private readonly ManualResetEventSlim? _disposed;
+        private int _blockFirstArrowWrite;
+        private int _shutdownCalls;
+        private int _disposeCalls;
+
+        public BlockingRerunBackend(
+            IRerunBackend inner,
+            ManualResetEventSlim writeEntered,
+            ManualResetEventSlim allowWriteToComplete,
+            ManualResetEventSlim shutdownCompleted,
+            ManualResetEventSlim? disposed = null)
+        {
+            _inner = inner;
+            _writeEntered = writeEntered;
+            _allowWriteToComplete = allowWriteToComplete;
+            _shutdownCompleted = shutdownCompleted;
+            _disposed = disposed;
+        }
+
+        public int ShutdownCalls => Volatile.Read(ref _shutdownCalls);
+        public int DisposeCalls => Volatile.Read(ref _disposeCalls);
+        public Exception? WriteException { get; private set; }
+
+        public void Initialize(RerunRuntime runtime) => _inner.Initialize(runtime);
+
+        public void Write(EncodedRerunMessage message)
+        {
+            if (message.RrdKind == RrdConstants.MsgKindArrowMsg
+                && Interlocked.Exchange(ref _blockFirstArrowWrite, 1) == 0)
+            {
+                _writeEntered.Set();
+                _allowWriteToComplete.Wait(TimeSpan.FromSeconds(10));
+            }
+
+            try
+            {
+                _inner.Write(message);
+            }
+            catch (Exception ex)
+            {
+                WriteException = ex;
+                throw;
+            }
+        }
+
+        public void Flush() => _inner.Flush();
+
+        public void Shutdown()
+        {
+            Interlocked.Increment(ref _shutdownCalls);
+            try
+            {
+                _inner.Shutdown();
+            }
+            finally
+            {
+                _shutdownCompleted.Set();
+            }
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Increment(ref _disposeCalls);
+            _disposed?.Set();
         }
     }
 

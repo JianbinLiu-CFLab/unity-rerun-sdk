@@ -22,12 +22,16 @@ namespace Unity.RerunSDK.Core
         private readonly ConcurrentQueue<QueuedMessage> _queue = new();
         private readonly ManualResetEventSlim _signal = new(false);
         private readonly ManagedRerunEncoder _encoder;
+        private string _recordingId = string.Empty;
         private Task _worker;
         private RerunRuntime _runtime;
         private IRerunBackend _backend;
         private FileStream _fileStream;
         private bool _accepting;
         private bool _stopped;
+        private bool _abortDrain;
+        private bool _signalDisposed;
+        private int _resourcesFinalized;
         private long _queueBytes;
         private long _queued;
         private long _written;
@@ -37,6 +41,13 @@ namespace Unity.RerunSDK.Core
         private string _lastError = string.Empty;
 
         public RerunOutputSession(RerunOutputSessionOptions options)
+            : this(options, backendFactory: null)
+        {
+        }
+
+        internal RerunOutputSession(
+            RerunOutputSessionOptions options,
+            Func<FileStream, IRerunBackend> backendFactory)
         {
             _options = options ?? throw new ArgumentNullException(nameof(options));
             _options.Validate();
@@ -52,11 +63,16 @@ namespace Unity.RerunSDK.Core
                     FileMode.Create,
                     FileAccess.Write,
                     FileShare.Read);
-                _backend = new RrdRerunBackend(new RrdWriter(_fileStream));
+                _backend = backendFactory != null
+                    ? backendFactory(_fileStream)
+                    : new RrdRerunBackend(new RrdWriter(_fileStream));
+                if (_backend == null)
+                    throw new InvalidOperationException("Rerun output backend factory returned null.");
                 _runtime = new RerunRuntime(_options.ApplicationId, _backend);
+                _recordingId = _runtime.RecordingId;
                 _runtime.Start();
                 _backend.Write(_encoder.EncodeSetStoreInfoMessage(
-                    _runtime.RecordingId,
+                    _recordingId,
                     _options.ApplicationId));
                 _accepting = true;
                 _worker = Task.Factory.StartNew(
@@ -68,11 +84,20 @@ namespace Unity.RerunSDK.Core
             catch (Exception exception)
             {
                 RecordFault(exception);
-                DisposeResources();
+                FinalizeOwnedResources();
             }
         }
 
-        public bool IsRunning => _accepting;
+        public bool IsRunning
+        {
+            get
+            {
+                lock (_queueGate)
+                    return _accepting;
+            }
+        }
+
+        internal Task WorkerTask => _worker ?? Task.CompletedTask;
 
         public RerunOutputDiagnostics Diagnostics
         {
@@ -103,7 +128,7 @@ namespace Unity.RerunSDK.Core
                 return Reject("Entity path and timeline snapshot are required.");
             return Enqueue(
                 () => _encoder.EncodeScalarMessage(
-                    _runtime.RecordingId,
+                    _recordingId,
                     _options.ApplicationId,
                     entityPath,
                     value,
@@ -121,7 +146,7 @@ namespace Unity.RerunSDK.Core
                 return Reject("Entity path and timeline snapshot are required.");
             return Enqueue(
                 () => _encoder.EncodeTextLogMessage(
-                    _runtime.RecordingId,
+                    _recordingId,
                     _options.ApplicationId,
                     entityPath,
                     text ?? string.Empty,
@@ -145,7 +170,7 @@ namespace Unity.RerunSDK.Core
                 return Reject("Entity path and timeline snapshot are required.");
             return Enqueue(
                 () => _encoder.EncodeTransform3DMessage(
-                    _runtime.RecordingId,
+                    _recordingId,
                     _options.ApplicationId,
                     entityPath,
                     tx,
@@ -175,7 +200,7 @@ namespace Unity.RerunSDK.Core
                 {
                     var immutableBytes = (byte[])encodedBytes.Clone();
                     return _encoder.EncodeEncodedImageMessage(
-                        _runtime.RecordingId,
+                        _recordingId,
                         _options.ApplicationId,
                         entityPath,
                         immutableBytes,
@@ -208,7 +233,7 @@ namespace Unity.RerunSDK.Core
                             point.Radius));
                     }
                     return _encoder.EncodePoints3DMessage(
-                        _runtime.RecordingId,
+                        _recordingId,
                         _options.ApplicationId,
                         entityPath,
                         encodedPoints,
@@ -219,16 +244,20 @@ namespace Unity.RerunSDK.Core
 
         public void Flush()
         {
-            if (!_accepting)
-                return;
-            _signal.Set();
+            lock (_queueGate)
+            {
+                if (!_accepting || _signalDisposed)
+                    return;
+                _signal.Set();
+            }
+
             var deadline = DateTime.UtcNow.AddMilliseconds(
                 _options.ShutdownTimeoutMilliseconds);
             while (true)
             {
                 lock (_queueGate)
                 {
-                    if (_queue.IsEmpty)
+                    if (_queue.IsEmpty || !_accepting)
                         return;
                 }
                 if (DateTime.UtcNow >= deadline)
@@ -239,48 +268,55 @@ namespace Unity.RerunSDK.Core
 
         public void Stop()
         {
+            Task worker;
             lock (_queueGate)
             {
-                if (_stopped)
+                if (_stopped || _stopTimedOut)
                     return;
                 _accepting = false;
-                _signal.Set();
+                if (!_signalDisposed)
+                    _signal.Set();
+                worker = _worker;
             }
 
-            if (_worker != null
-                && !_worker.Wait(_options.ShutdownTimeoutMilliseconds))
+            if (worker != null
+                && !worker.Wait(_options.ShutdownTimeoutMilliseconds))
             {
-                _stopTimedOut = true;
-                RecordFault(new TimeoutException("Rerun output worker did not stop within the configured timeout."));
+                var shouldRecordTimeout = false;
+                lock (_queueGate)
+                {
+                    if (!_stopTimedOut)
+                    {
+                        _stopTimedOut = true;
+                        _abortDrain = true;
+                        if (!_signalDisposed)
+                            _signal.Set();
+                        shouldRecordTimeout = true;
+                    }
+                }
+
+                if (shouldRecordTimeout)
+                {
+                    RecordFault(new TimeoutException(
+                        "Rerun output worker did not stop within the configured timeout."));
+                }
+
                 return;
             }
 
-            try
-            {
-                _runtime?.Stop();
-            }
-            catch (Exception exception)
-            {
-                RecordFault(exception);
-            }
-            finally
-            {
-                _stopped = true;
-                DisposeResources();
-            }
+            FinalizeOwnedResources();
         }
 
         public void Dispose()
         {
             Stop();
-            _signal.Dispose();
         }
 
         private bool Enqueue(Func<EncodedRerunMessage> encode, long estimate)
         {
             lock (_queueGate)
             {
-                if (!_accepting || _stopped || _runtime == null)
+                if (!_accepting || _stopped || string.IsNullOrEmpty(_recordingId))
                     return Reject("Rerun output session is unavailable.");
                 if (_queue.Count >= _options.MaximumQueueMessages
                     || estimate > _options.MaximumQueueBytes - _queueBytes)
@@ -301,8 +337,9 @@ namespace Unity.RerunSDK.Core
             var bytes = message.RrdPayload?.LongLength ?? 0;
             lock (_queueGate)
             {
-                if (!_accepting
-                    || _queue.Count >= _options.MaximumQueueMessages
+                if (!_accepting || _stopped || _signalDisposed)
+                    return Reject("Rerun output session is unavailable.");
+                if (_queue.Count >= _options.MaximumQueueMessages
                     || bytes > _options.MaximumQueueBytes - _queueBytes)
                     return Reject("Rerun output queue capacity was exceeded after encoding.");
                 _queue.Enqueue(new QueuedMessage(message, bytes));
@@ -315,35 +352,63 @@ namespace Unity.RerunSDK.Core
 
         private void WorkerLoop()
         {
-            while (true)
+            try
             {
-                QueuedMessage item;
-                lock (_queueGate)
+                while (true)
                 {
-                    if (_queue.TryDequeue(out item))
-                        _queueBytes -= item.Bytes;
-                    else if (!_accepting)
-                        return;
-                    else
-                        item = default;
-                }
+                    QueuedMessage item;
+                    lock (_queueGate)
+                    {
+                        if (_abortDrain)
+                        {
+                            DrainAbandonedQueueLocked();
+                            break;
+                        }
 
-                if (item.Message.RrdPayload == null)
-                {
-                    _signal.Wait(50);
-                    _signal.Reset();
-                    continue;
-                }
+                        if (_queue.TryDequeue(out item))
+                        {
+                            _queueBytes -= item.Bytes;
+                        }
+                        else if (!_accepting)
+                        {
+                            break;
+                        }
+                        else
+                        {
+                            _signal.Reset();
+                            item = default;
+                        }
+                    }
 
-                try
-                {
-                    _backend.Write(item.Message);
-                    Interlocked.Increment(ref _written);
+                    if (item.Message.RrdPayload == null)
+                    {
+                        _signal.Wait(50);
+                        continue;
+                    }
+
+                    try
+                    {
+                        _backend.Write(item.Message);
+                        Interlocked.Increment(ref _written);
+                    }
+                    catch (Exception exception)
+                    {
+                        RecordFault(exception);
+                    }
                 }
-                catch (Exception exception)
-                {
-                    RecordFault(exception);
-                }
+            }
+            finally
+            {
+                FinalizeOwnedResources();
+            }
+        }
+
+        private void DrainAbandonedQueueLocked()
+        {
+            while (_queue.TryDequeue(out var dropped))
+            {
+                _queueBytes -= dropped.Bytes;
+                Interlocked.Increment(ref _dropped);
             }
         }
 
@@ -362,12 +427,61 @@ namespace Unity.RerunSDK.Core
                 _lastError = exception?.Message ?? "Unknown Rerun output fault.";
         }
 
-        private void DisposeResources()
+        private void FinalizeOwnedResources()
         {
-            _runtime = null;
-            _backend = null;
-            _fileStream?.Dispose();
-            _fileStream = null;
+            if (Interlocked.Exchange(ref _resourcesFinalized, 1) != 0)
+                return;
+
+            RerunRuntime runtime;
+            IRerunBackend backend;
+            FileStream fileStream;
+            lock (_queueGate)
+            {
+                _accepting = false;
+                runtime = _runtime;
+                backend = _backend;
+                fileStream = _fileStream;
+                _runtime = null;
+                _backend = null;
+                _fileStream = null;
+            }
+
+            try
+            {
+                runtime?.Stop();
+            }
+            catch (Exception exception)
+            {
+                RecordFault(exception);
+            }
+            finally
+            {
+                try
+                {
+                    (backend as IDisposable)?.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    RecordFault(exception);
+                }
+
+                try
+                {
+                    fileStream?.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    RecordFault(exception);
+                }
+
+                lock (_queueGate)
+                {
+                    _stopped = true;
+                    _signalDisposed = true;
+                }
+
+                _signal.Dispose();
+            }
         }
 
         private readonly struct QueuedMessage
