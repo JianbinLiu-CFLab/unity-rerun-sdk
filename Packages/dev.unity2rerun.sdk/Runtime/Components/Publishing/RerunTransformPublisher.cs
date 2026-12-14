@@ -4,6 +4,7 @@
 // Module: Runtime/Components/Publishing
 // Purpose: Integrates managed Rerun logging with Unity runtime components.
 
+using System;
 using UnityEngine;
 
 namespace Unity.RerunSDK.Unity
@@ -31,8 +32,20 @@ namespace Unity.RerunSDK.Unity
 
         protected override GameObject ResolveDefaultEntityPathGameObject()
         {
-            var t = _target != null ? _target : transform;
-            return t.gameObject;
+            return ResolveTargetGameObject(_target, transform);
+        }
+
+        internal override GameObject ResolveDefaultEntityPathGameObjectForInspector(
+            Func<string, UnityEngine.Object> objectRefReader,
+            Func<string, int> enumIntReader)
+        {
+            var pendingTarget = objectRefReader != null ? objectRefReader("_target") as Transform : _target;
+            return ResolveTargetGameObject(pendingTarget, transform);
+        }
+
+        private static GameObject ResolveTargetGameObject(Transform target, Transform self)
+        {
+            return (target != null ? target : self).gameObject;
         }
     }
 }

@@ -4,6 +4,7 @@
 // Module: Runtime/Components/Publishing
 // Purpose: Integrates managed Rerun logging with Unity runtime components.
 
+using System;
 using UnityEngine;
 
 namespace Unity.RerunSDK.Unity
@@ -55,10 +56,27 @@ namespace Unity.RerunSDK.Unity
 
         protected override GameObject ResolveDefaultEntityPathGameObject()
         {
-            if (RerunScalarSourceEvaluator.IsTransformSource(_source) && _target != null)
-                return _target.gameObject;
+            return ResolveScalarTargetGameObject(_source, _target, gameObject);
+        }
 
-            return gameObject;
+        internal override GameObject ResolveDefaultEntityPathGameObjectForInspector(
+            Func<string, UnityEngine.Object> objectRefReader,
+            Func<string, int> enumIntReader)
+        {
+            var pendingSource = enumIntReader != null ? (RerunScalarSource)enumIntReader("_source") : _source;
+            var pendingTarget = objectRefReader != null ? objectRefReader("_target") as Transform : _target;
+            return ResolveScalarTargetGameObject(pendingSource, pendingTarget, gameObject);
+        }
+
+        private static GameObject ResolveScalarTargetGameObject(
+            RerunScalarSource source,
+            Transform target,
+            GameObject self)
+        {
+            if (RerunScalarSourceEvaluator.IsTransformSource(source) && target != null)
+                return target.gameObject;
+
+            return self;
         }
 
         private float GetTransformComponent()

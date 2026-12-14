@@ -4,6 +4,20 @@
 
 Use this page when you need field-by-field guidance for Unity2Rerun components in the Unity Inspector.
 
+## Inspector Preflight
+
+Custom Inspectors include a **Preflight** section with edit-time diagnostics. Preflight warnings do not publish data or start recording; they only inspect serialized settings and scene setup.
+
+Safe repair buttons are explicit and Undo-friendly:
+
+- reset `.rrd` output to `../build/RRD/unity_recording_{TIMESTAMP}.rrd`;
+- clear an invalid Viewer executable path;
+- reset live timeout and queue settings to defaults;
+- enable Run In Background for live workflows;
+- assign the found `RerunManager` when exactly one manager exists in the scene.
+
+Preflight never chooses between multiple managers. If a scene has more than one `RerunManager`, assign the publisher's Manager field explicitly.
+
 ## RerunManager
 
 | Field | Meaning | Notes |
@@ -15,14 +29,22 @@ Use this page when you need field-by-field guidance for Unity2Rerun components i
 | Record On Start | Starts recording automatically when the component starts. | Disable if code or UI should call `StartRecording()`. |
 | Run In Background | Keeps Unity updating while another app has focus. | Recommended when using Rerun Viewer or the sidecar panel. |
 | Write View Coordinates | Writes the world coordinate convention at recording start. | Keep enabled unless you intentionally manage coordinates yourself. |
-| Live Endpoint | Rerun gRPC endpoint. | Default is `rerun+http://127.0.0.1:9876/proxy`. |
-| Auto Launch Viewer | Starts Rerun Viewer if needed. | Requires `rerun` on PATH or Viewer Executable Path set. |
+| Live Endpoint | Rerun gRPC endpoint. | Default is `rerun+http://127.0.0.1:9876/proxy`. Non-loopback endpoints require `rerun+https://` by default. |
+| Auto Launch Viewer | Starts Rerun Viewer if needed. | Allocates an ephemeral loopback port for the owned Viewer by default. |
 | Viewer Executable Path | Full path to the `rerun` executable. | Leave empty to auto-detect from PATH. |
+| Allow Attach To Existing Viewer | Allows attaching to an already-running Viewer on the configured endpoint. | Disabled by default so auto-launch prefers an owned ephemeral loopback Viewer. |
+| Allow Insecure Remote Endpoint | Permits plaintext `rerun+http://` for non-loopback hosts. | Disabled by default; prefer `rerun+https://`. |
+| Live Expected Server Cert Sha256 | Optional 64-character hex SHA-256 certificate pin for `rerun+https://` peers. | Applies only to TLS endpoints. Bearer tokens remain runtime-only via `SetLiveAuthToken(...)` or `UNITY2RERUN_LIVE_AUTH_TOKEN` and are never serialized. |
 | Connect Timeout Ms | Live connection timeout. | Increase on slow machines. |
 | Reconnect Delay Ms | Delay between live reconnect attempts. | Used after live transport failures. |
-| Max Live Queue Messages | Live queue size before dropping. | File output is not dropped by this queue. |
+| Live Write Timeout Ms | Per-message live gRPC write deadline before cancelling and reconnecting. | Defaults to `3000` ms. |
+| Max Live Queue Messages | Live queue message count limit before dropping. | File output is not dropped by this queue. |
+| Max Live Queue Bytes | Maximum retained live queue payload bytes before dropping. | Defaults to `16 MiB`. |
+| Max Live Single Message Bytes | Maximum single live message byte size before dropping. | Defaults to `4 MiB`; must not exceed `Max Live Queue Bytes`. |
 
-During Play Mode, the custom Inspector also shows status and transport health: recording state, live state, resolved output path, live support/running flags, queue depth, dropped count, reconnect count, sent StoreInfo count, sent data count, last error, sidecar control URL, and command count.
+During Play Mode, the custom Inspector also shows status and transport health: recording state, live state, resolved output path, live support/running flags, queue depth, queued bytes, dropped count, write timeout count, reconnect count, sent StoreInfo count, sent data count, last error, sidecar control URL, command count, and an **Open Authorized Control Panel** shortcut when the sidecar is running.
+
+Edit Mode Preflight checks include blank Application Id, file output with a blank or package-local output path, missing `{TIMESTAMP}` overwrite risk, invalid live endpoint, non-loopback plaintext `rerun+http://` rejection risk, invalid TLS certificate SHA-256 pin format or non-HTTPS pin mismatch, invalid Viewer executable path, invalid live numeric/byte/timeout settings, and Run In Background being disabled for live or sidecar workflows.
 
 ## Shared Publisher Fields
 
@@ -36,6 +58,8 @@ All `RerunPublisherBase` publishers share these fields:
 | Publish On Enable | Starts publishing when enabled. | Disable for manual `PublishOnce()` workflows. |
 | Warn If Manager Missing | Logs a warning if no manager is found. | Useful while setting up scenes. |
 
+Publisher Preflight shows manager resolution, entity path preview, publish cadence, and component-specific setup warnings. `0` or negative Publish Rate Hz means every frame; camera image, point cloud, and laser scan publishers warn when configured this way because they can be heavier than text, scalar, or transform publishers.
+
 ## Publisher-Specific Fields
 
 | Component | Fields | Notes |
@@ -48,7 +72,7 @@ All `RerunPublisherBase` publishers share these fields:
 | Rerun Points3D Publisher | Point Count, Cloud Radius, Point Radius, Color, Animate | Generates a synthetic point cloud around the component transform. |
 | Rerun Point Cloud Publisher | Sources, Use Children When Sources Empty, Default Color, Default Radius | Publishes transform-derived points or frames provided from code through `SetFrame(...)`. |
 | Rerun Laser Scan Publisher | Beam Count, Angle Min/Max, Range Min/Max, Publish Points, Publish Line Strip, Animate Synthetic Ranges, Point Color, Line Color, Point Radius | Publishes scan points and an optional outline line strip. External ranges can be provided from code. |
-| Rerun Interactive Control Bridge | Manager, Target, Preferred Port, Start On Enable, Control URL | Starts a local loopback sidecar page for sample control. Control URL is read-only at runtime. |
+| Rerun Interactive Control Bridge | Manager, Target, Preferred Port, Start On Enable, Allow In Standalone Player, Control URL | Disabled by default and Editor-only unless opted in. Play Mode Inspector exposes **Start/Stop Control Server**, **Open Authorized Control Panel**, and **Copy Authorized URL** without logging session tokens. |
 
 ## Defaults To Keep
 
@@ -56,4 +80,3 @@ All `RerunPublisherBase` publishers share these fields:
 - Keep `FileOnly` for dependency-light file smoke tests.
 - Use `FileAndLive` when you want live Viewer updates while retaining a reliable `.rrd` artifact.
 - Keep camera image and pinhole entity paths aligned when you want the Viewer to associate image and camera metadata.
-

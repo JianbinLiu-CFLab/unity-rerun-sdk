@@ -4,6 +4,7 @@
 // Module: Runtime/Components/Publishing
 // Purpose: Provides a Unity Inspector publisher component for Rerun visualization data.
 
+using System;
 using Unity.RerunSDK.Encoding;
 using Unity.RerunSDK.Unity;
 using UnityEngine;
@@ -18,6 +19,8 @@ namespace Unity.RerunSDK.Unity.Publishers
     {
         /// <summary>Default entity path for static pinhole camera calibration data.</summary>
         private const string DefaultCameraEntityPath = "world/camera";
+
+        internal override string DefaultEntityPathOnEnable => DefaultCameraEntityPath;
 
         [SerializeField, Tooltip("Camera to describe. Leave empty to use Camera.main.")]
         private Camera _camera;
@@ -107,13 +110,26 @@ namespace Unity.RerunSDK.Unity.Publishers
 
         protected override GameObject ResolveDefaultEntityPathGameObject()
         {
-            var cam = ResolveCamera();
-            return cam != null ? cam.gameObject : gameObject;
+            return ResolveCameraGameObject(_camera, gameObject);
+        }
+
+        internal override GameObject ResolveDefaultEntityPathGameObjectForInspector(
+            Func<string, UnityEngine.Object> objectRefReader,
+            Func<string, int> enumIntReader)
+        {
+            var pendingCamera = objectRefReader != null ? objectRefReader("_camera") as Camera : _camera;
+            return ResolveCameraGameObject(pendingCamera, gameObject);
         }
 
         private Camera ResolveCamera()
         {
-            return _camera != null ? _camera : Camera.main;
+            return RerunCameraImagePublisher.ResolveEffectiveCamera(_camera);
+        }
+
+        private static GameObject ResolveCameraGameObject(Camera explicitCamera, GameObject self)
+        {
+            var cam = RerunCameraImagePublisher.ResolveEffectiveCamera(explicitCamera);
+            return cam != null ? cam.gameObject : self;
         }
 
         private static uint ToRgba32(Color color)

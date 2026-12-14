@@ -4,11 +4,19 @@
 // Module: Runtime/Components/Publishing
 // Purpose: Integrates managed Rerun logging with Unity runtime components.
 
+using System;
 using Unity.RerunSDK.Core;
 using UnityEngine;
 
 namespace Unity.RerunSDK.Unity
 {
+    internal enum RerunEntityPathResolutionSource
+    {
+        Explicit,
+        DefaultOnEnable,
+        DerivedFromTargetHierarchy,
+    }
+
     /// <summary>
     /// Provides Rerun Publisher Base support for Unity2Rerun.
     /// </summary>
@@ -132,7 +140,9 @@ namespace Unity.RerunSDK.Unity
 #endif
         }
 
-        private string ResolveEntityPath()
+        internal virtual string DefaultEntityPathOnEnable => null;
+
+        internal string ResolveEntityPath()
         {
             if (!string.IsNullOrEmpty(_entityPath))
                 return _entityPath;
@@ -140,9 +150,40 @@ namespace Unity.RerunSDK.Unity
             return RerunEntityPath.FromGameObject(ResolveDefaultEntityPathGameObject()).Value;
         }
 
+        internal string ResolveEntityPathForInspector(
+            string explicitEntityPath,
+            Func<string, UnityEngine.Object> objectRefReader,
+            Func<string, int> enumIntReader,
+            out RerunEntityPathResolutionSource source)
+        {
+            if (!string.IsNullOrEmpty(explicitEntityPath))
+            {
+                source = RerunEntityPathResolutionSource.Explicit;
+                return explicitEntityPath;
+            }
+
+            if ((!Application.isPlaying || !isActiveAndEnabled)
+                && !string.IsNullOrEmpty(DefaultEntityPathOnEnable))
+            {
+                source = RerunEntityPathResolutionSource.DefaultOnEnable;
+                return DefaultEntityPathOnEnable;
+            }
+
+            source = RerunEntityPathResolutionSource.DerivedFromTargetHierarchy;
+            var targetGo = ResolveDefaultEntityPathGameObjectForInspector(objectRefReader, enumIntReader);
+            return RerunEntityPath.FromGameObject(targetGo).Value;
+        }
+
         protected virtual GameObject ResolveDefaultEntityPathGameObject()
         {
             return gameObject;
+        }
+
+        internal virtual GameObject ResolveDefaultEntityPathGameObjectForInspector(
+            Func<string, UnityEngine.Object> objectRefReader,
+            Func<string, int> enumIntReader)
+        {
+            return ResolveDefaultEntityPathGameObject();
         }
 
         protected void ResetRateLimiter()

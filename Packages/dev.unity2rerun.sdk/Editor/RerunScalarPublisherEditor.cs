@@ -21,6 +21,8 @@ namespace Unity.RerunSDK.Editor
         /// </summary>
         public override void OnInspectorGUI()
         {
+            var publisher = (RerunScalarPublisher)target;
+
             serializedObject.Update();
 
             var sourceProp = serializedObject.FindProperty("_source");
@@ -43,6 +45,8 @@ namespace Unity.RerunSDK.Editor
             // Shared fields from base
             DrawPropertiesExcluding(serializedObject,
                 "_source", "_constantValue", "_target", "m_Script");
+
+            RerunInspectorGui.DrawPublisherPreflight(serializedObject, publisher);
 
             serializedObject.ApplyModifiedProperties();
         }

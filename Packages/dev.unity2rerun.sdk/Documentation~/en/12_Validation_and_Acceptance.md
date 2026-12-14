@@ -55,6 +55,23 @@ Expected pass signals:
 2. Wait for import and compilation to finish.
 3. Confirm the Console has no compile errors, missing script warnings, missing type warnings, or namespace resolution errors.
 
+### Inspector Preflight
+
+1. Select a default `RerunManager` and confirm the Preflight section shows no blocking setup errors.
+2. Set Output Path under `Packages/dev.unity2rerun.sdk` and confirm the package-local output warning appears.
+3. Click the reset output button and confirm the path returns to `../build/RRD/unity_recording_{TIMESTAMP}.rrd`.
+4. Set Output Mode to `FileAndLive`, enter an invalid Live Endpoint or a non-loopback plaintext `rerun+http://` endpoint, and confirm an endpoint warning appears.
+5. Enter an invalid TLS certificate pin or a pin on a `rerun+http://` endpoint and confirm a certificate-pin warning appears.
+6. Set Viewer Executable Path to a missing file and confirm the clear button removes it.
+7. Set live numeric/byte/timeout limits to invalid values and confirm Reset Live Defaults restores all defaults.
+8. Add a publisher with no manager in the scene and confirm a missing-manager warning appears.
+9. Add exactly one `RerunManager` and confirm the publisher offers Assign Found Manager.
+10. Add a second `RerunManager`, clear the publisher Manager field, and confirm the Inspector asks for explicit assignment instead of guessing.
+11. Set a heavy publisher such as Camera Image, Point Cloud, or Laser Scan to Publish Rate Hz `0` and confirm the every-frame warning appears.
+12. During Play Mode, confirm `RerunManager` Transport Health displays `Queued Bytes` and `Write Timeouts`, and `RerunInteractiveControlBridge` exposes explicit Start/Open/Copy actions without logging the session token.
+
+Expected result: Preflight warnings are specific, repair buttons only change fields when clicked, and Unity Undo can revert the repair.
+
 ### Basic RRD File Smoke
 
 1. Import or set up the Basic Rrd Recording sample.
@@ -146,4 +163,3 @@ If `rg` is unavailable:
 Get-ChildItem README.md, Packages/dev.unity2rerun.sdk/README.md, Packages/dev.unity2rerun.sdk/Documentation~, Packages/dev.unity2rerun.sdk/Samples~ -Recurse -File |
   Select-String -Pattern 'Developer[\\/]', '\bTODO\b', '\bTBD\b', '\bFIXME\b', '!\[\['
 ```
-

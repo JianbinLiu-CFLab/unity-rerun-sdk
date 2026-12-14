@@ -36,6 +36,7 @@ namespace Unity.RerunSDK.Editor
             serializedObject.Update();
 
             DrawStatusSummary(mgr);
+            DrawPreflight(mgr);
             DrawRecordingSection();
             DrawRrdOutputSection();
             DrawLiveViewerSection();
@@ -45,6 +46,13 @@ namespace Unity.RerunSDK.Editor
                 DrawRuntimeHealth(mgr);
 
             serializedObject.ApplyModifiedProperties();
+        }
+
+        private void DrawPreflight(RerunManager mgr)
+        {
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Preflight", EditorStyles.boldLabel);
+            RerunInspectorGui.DrawManagerPreflight(serializedObject, mgr);
         }
 
         private void DrawStatusSummary(RerunManager mgr)
@@ -86,9 +94,18 @@ namespace Unity.RerunSDK.Editor
             DrawProperty("_liveEndpoint");
             DrawProperty("_autoLaunchViewer");
             DrawExecutablePathPicker();
+            DrawProperty("_allowAttachToExistingViewer");
+            DrawProperty("_allowInsecureRemoteEndpoint");
+            DrawProperty("_liveExpectedServerCertSha256");
+            EditorGUILayout.HelpBox(
+                "Bearer auth tokens are runtime-only (RerunManager.SetLiveAuthToken or UNITY2RERUN_LIVE_AUTH_TOKEN) and are never serialized in scene assets.",
+                MessageType.None);
             DrawProperty("_connectTimeoutMs");
             DrawProperty("_reconnectDelayMs");
+            DrawProperty("_liveWriteTimeoutMs");
             DrawProperty("_maxLiveQueueMessages");
+            DrawProperty("_maxLiveQueueBytes");
+            DrawProperty("_maxLiveSingleMessageBytes");
         }
 
         private void DrawAdvancedSection()
@@ -107,7 +124,9 @@ namespace Unity.RerunSDK.Editor
             EditorGUILayout.LabelField("Supported", stats.Supported ? "Yes" : "No");
             EditorGUILayout.LabelField("Running", stats.IsRunning ? "Yes" : "No");
             EditorGUILayout.LabelField("Queue Depth", stats.QueueDepth.ToString());
+            EditorGUILayout.LabelField("Queued Bytes", FormatByteCount(stats.QueuedBytes));
             EditorGUILayout.LabelField("Dropped", stats.DroppedCount.ToString());
+            EditorGUILayout.LabelField("Write Timeouts", stats.WriteTimeoutCount.ToString());
             EditorGUILayout.LabelField("Reconnects", stats.ReconnectCount.ToString());
             EditorGUILayout.LabelField("Sent StoreInfo", stats.SentStoreInfoCount.ToString());
             EditorGUILayout.LabelField("Sent Data", stats.SentDataCount.ToString());
@@ -115,15 +134,25 @@ namespace Unity.RerunSDK.Editor
 
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Sidecar / Control", EditorStyles.boldLabel);
-            var bridge = FindControlBridge();
-            if (bridge == null)
+            var bridgeResolution = ResolveControlBridge(mgr);
+            if (bridgeResolution.Status == RerunControlBridgeStatus.None)
             {
                 EditorGUILayout.LabelField("Bridge", "Not found");
             }
+            else if (bridgeResolution.Status == RerunControlBridgeStatus.Ambiguous)
+            {
+                EditorGUILayout.HelpBox(bridgeResolution.Message, MessageType.Warning);
+            }
             else
             {
+                var bridge = bridgeResolution.Bridge;
                 EditorGUILayout.LabelField("Control URL", string.IsNullOrEmpty(bridge.ControlUrl) ? "-" : bridge.ControlUrl);
                 EditorGUILayout.LabelField("Command Count", bridge.CommandCount.ToString());
+                if (!string.IsNullOrEmpty(bridge.AuthorizedControlUrl) &&
+                    GUILayout.Button("Open Authorized Control Panel"))
+                {
+                    bridge.OpenAuthorizedControlPanel();
+                }
             }
 
             EditorGUILayout.Space();
@@ -238,12 +267,109 @@ namespace Unity.RerunSDK.Editor
             return path + Path.DirectorySeparatorChar;
         }
 
-        private static RerunInteractiveControlBridge FindControlBridge()
+        internal static string FormatByteCount(long bytes)
+        {
+            if (bytes < 1024L)
+                return FormattableString.Invariant($"{bytes} B");
+            if (bytes < 1024L * 1024L)
+                return FormattableString.Invariant($"{bytes / 1024.0:0.#} KiB ({bytes} B)");
+            return FormattableString.Invariant($"{bytes / (1024.0 * 1024.0):0.##} MiB ({bytes} B)");
+        }
+
+        internal enum RerunControlBridgeStatus
+        {
+            None,
+            Matched,
+            Ambiguous,
+        }
+
+        internal readonly struct RerunControlBridgeResolution
+        {
+            public RerunControlBridgeStatus Status { get; }
+            public RerunInteractiveControlBridge Bridge { get; }
+            public string Message { get; }
+
+            public RerunControlBridgeResolution(
+                RerunControlBridgeStatus status,
+                RerunInteractiveControlBridge bridge,
+                string message)
+            {
+                Status = status;
+                Bridge = bridge;
+                Message = message ?? string.Empty;
+            }
+        }
+
+        internal static RerunControlBridgeResolution ResolveControlBridge(RerunManager manager)
+        {
+            var bridges = FindAllControlBridges();
+            if (bridges.Length == 0)
+                return new RerunControlBridgeResolution(RerunControlBridgeStatus.None, null, string.Empty);
+
+            RerunInteractiveControlBridge explicitMatch = null;
+            var explicitCount = 0;
+            RerunInteractiveControlBridge unassignedMatch = null;
+            var unassignedCount = 0;
+
+            for (var i = 0; i < bridges.Length; i++)
+            {
+                var candidate = bridges[i];
+                if (candidate == null)
+                    continue;
+
+                if (candidate.AssignedManager == manager && manager != null)
+                {
+                    explicitMatch = candidate;
+                    explicitCount++;
+                }
+                else if (candidate.AssignedManager == null)
+                {
+                    unassignedMatch = candidate;
+                    unassignedCount++;
+                }
+            }
+
+            if (explicitCount == 1)
+                return new RerunControlBridgeResolution(RerunControlBridgeStatus.Matched, explicitMatch, string.Empty);
+
+            if (explicitCount > 1)
+            {
+                return new RerunControlBridgeResolution(
+                    RerunControlBridgeStatus.Ambiguous,
+                    null,
+                    "Multiple control bridges are assigned to this RerunManager; inspect each bridge component directly.");
+            }
+
+            if (unassignedCount == 0 || manager == null || !manager.isActiveAndEnabled)
+                return new RerunControlBridgeResolution(RerunControlBridgeStatus.None, null, string.Empty);
+
+            var managers = FindAllManagers();
+            if (managers.Length == 1 && managers[0] == manager && unassignedCount == 1)
+                return new RerunControlBridgeResolution(RerunControlBridgeStatus.Matched, unassignedMatch, string.Empty);
+
+            return new RerunControlBridgeResolution(
+                RerunControlBridgeStatus.Ambiguous,
+                null,
+                "Multiple managers or unassigned control bridges exist; assign the bridge's Manager field explicitly to open its panel from this Inspector.");
+        }
+
+        private static RerunInteractiveControlBridge[] FindAllControlBridges()
         {
 #if UNITY_2023_1_OR_NEWER
-            return UnityEngine.Object.FindFirstObjectByType<RerunInteractiveControlBridge>();
+            return UnityEngine.Object.FindObjectsByType<RerunInteractiveControlBridge>(
+                FindObjectsInactive.Exclude, FindObjectsSortMode.None);
 #else
-            return UnityEngine.Object.FindObjectOfType<RerunInteractiveControlBridge>();
+            return UnityEngine.Object.FindObjectsOfType<RerunInteractiveControlBridge>();
+#endif
+        }
+
+        private static RerunManager[] FindAllManagers()
+        {
+#if UNITY_2023_1_OR_NEWER
+            return UnityEngine.Object.FindObjectsByType<RerunManager>(
+                FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+#else
+            return UnityEngine.Object.FindObjectsOfType<RerunManager>();
 #endif
         }
     }
