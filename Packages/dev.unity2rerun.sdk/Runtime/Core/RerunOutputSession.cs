@@ -282,23 +282,17 @@ namespace Unity.RerunSDK.Core
             if (worker != null
                 && !worker.Wait(_options.ShutdownTimeoutMilliseconds))
             {
-                var shouldRecordTimeout = false;
                 lock (_queueGate)
                 {
                     if (!_stopTimedOut)
                     {
                         _stopTimedOut = true;
                         _abortDrain = true;
+                        RecordFaultLocked(new TimeoutException(
+                            "Rerun output worker did not stop within the configured timeout."));
                         if (!_signalDisposed)
                             _signal.Set();
-                        shouldRecordTimeout = true;
                     }
-                }
-
-                if (shouldRecordTimeout)
-                {
-                    RecordFault(new TimeoutException(
-                        "Rerun output worker did not stop within the configured timeout."));
                 }
 
                 return;
@@ -422,9 +416,14 @@ namespace Unity.RerunSDK.Core
 
         private void RecordFault(Exception exception)
         {
-            Interlocked.Increment(ref _faulted);
             lock (_queueGate)
-                _lastError = exception?.Message ?? "Unknown Rerun output fault.";
+                RecordFaultLocked(exception);
+        }
+
+        private void RecordFaultLocked(Exception exception)
+        {
+            Interlocked.Increment(ref _faulted);
+            _lastError = exception?.Message ?? "Unknown Rerun output fault.";
         }
 
         private void FinalizeOwnedResources()
