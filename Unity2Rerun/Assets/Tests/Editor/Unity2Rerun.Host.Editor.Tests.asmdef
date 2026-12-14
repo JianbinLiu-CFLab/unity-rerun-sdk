@@ -1,0 +1,24 @@
+{
+    "name": "Unity2Rerun.Host.Editor.Tests",
+    "rootNamespace": "Unity2Rerun.Host.Editor.Tests",
+    "references": [
+        "Unity.RerunSDK",
+        "Unity.RerunSDK.Editor"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ],
+    "versionDefines": [],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ],
+    "noEngineReferences": false
+}

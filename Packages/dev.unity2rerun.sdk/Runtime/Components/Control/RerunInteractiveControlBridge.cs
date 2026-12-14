@@ -55,6 +55,7 @@ namespace Unity.RerunSDK.Unity
         public string ControlUrl => _controlUrl;
         public string AuthorizedControlUrl => _server != null ? _server.AuthorizedControlUrl : "";
         public int CommandCount => _commandCount;
+        internal RerunManager AssignedManager => _manager;
 
         private void Awake()
         {

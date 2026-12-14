@@ -103,11 +103,11 @@ namespace Unity.RerunSDK.Editor
                     "Reset Output Path"));
             }
 
-            if (outputPath.IndexOf("{TIMESTAMP}", StringComparison.OrdinalIgnoreCase) < 0)
+            if (outputPath.IndexOf("{TIMESTAMP}", StringComparison.Ordinal) < 0)
             {
                 diagnostics.Add(new RerunInspectorDiagnostic(
                     RerunInspectorDiagnosticSeverity.Warning,
-                    "Output Path has no {TIMESTAMP} token. Repeated Play Mode runs may overwrite the same .rrd file.",
+                    "Output Path has no exact {TIMESTAMP} token (case-sensitive). Repeated Play Mode runs may overwrite the same .rrd file.",
                     RerunInspectorRepairAction.ResetOutputPath,
                     "Use Timestamped Path"));
             }

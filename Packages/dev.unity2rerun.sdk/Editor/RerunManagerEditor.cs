@@ -134,13 +134,18 @@ namespace Unity.RerunSDK.Editor
 
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Sidecar / Control", EditorStyles.boldLabel);
-            var bridge = FindControlBridge();
-            if (bridge == null)
+            var bridgeResolution = ResolveControlBridge(mgr);
+            if (bridgeResolution.Status == RerunControlBridgeStatus.None)
             {
                 EditorGUILayout.LabelField("Bridge", "Not found");
             }
+            else if (bridgeResolution.Status == RerunControlBridgeStatus.Ambiguous)
+            {
+                EditorGUILayout.HelpBox(bridgeResolution.Message, MessageType.Warning);
+            }
             else
             {
+                var bridge = bridgeResolution.Bridge;
                 EditorGUILayout.LabelField("Control URL", string.IsNullOrEmpty(bridge.ControlUrl) ? "-" : bridge.ControlUrl);
                 EditorGUILayout.LabelField("Command Count", bridge.CommandCount.ToString());
                 if (!string.IsNullOrEmpty(bridge.AuthorizedControlUrl) &&
@@ -271,12 +276,100 @@ namespace Unity.RerunSDK.Editor
             return FormattableString.Invariant($"{bytes / (1024.0 * 1024.0):0.##} MiB ({bytes} B)");
         }
 
-        private static RerunInteractiveControlBridge FindControlBridge()
+        internal enum RerunControlBridgeStatus
+        {
+            None,
+            Matched,
+            Ambiguous,
+        }
+
+        internal readonly struct RerunControlBridgeResolution
+        {
+            public RerunControlBridgeStatus Status { get; }
+            public RerunInteractiveControlBridge Bridge { get; }
+            public string Message { get; }
+
+            public RerunControlBridgeResolution(
+                RerunControlBridgeStatus status,
+                RerunInteractiveControlBridge bridge,
+                string message)
+            {
+                Status = status;
+                Bridge = bridge;
+                Message = message ?? string.Empty;
+            }
+        }
+
+        internal static RerunControlBridgeResolution ResolveControlBridge(RerunManager manager)
+        {
+            var bridges = FindAllControlBridges();
+            if (bridges.Length == 0)
+                return new RerunControlBridgeResolution(RerunControlBridgeStatus.None, null, string.Empty);
+
+            RerunInteractiveControlBridge explicitMatch = null;
+            var explicitCount = 0;
+            RerunInteractiveControlBridge unassignedMatch = null;
+            var unassignedCount = 0;
+
+            for (var i = 0; i < bridges.Length; i++)
+            {
+                var candidate = bridges[i];
+                if (candidate == null)
+                    continue;
+
+                if (candidate.AssignedManager == manager && manager != null)
+                {
+                    explicitMatch = candidate;
+                    explicitCount++;
+                }
+                else if (candidate.AssignedManager == null)
+                {
+                    unassignedMatch = candidate;
+                    unassignedCount++;
+                }
+            }
+
+            if (explicitCount == 1)
+                return new RerunControlBridgeResolution(RerunControlBridgeStatus.Matched, explicitMatch, string.Empty);
+
+            if (explicitCount > 1)
+            {
+                return new RerunControlBridgeResolution(
+                    RerunControlBridgeStatus.Ambiguous,
+                    null,
+                    "Multiple control bridges are assigned to this RerunManager; inspect each bridge component directly.");
+            }
+
+            if (unassignedCount == 0)
+                return new RerunControlBridgeResolution(RerunControlBridgeStatus.None, null, string.Empty);
+
+            var managers = FindAllManagers();
+            if (managers.Length == 1 && unassignedCount == 1)
+                return new RerunControlBridgeResolution(RerunControlBridgeStatus.Matched, unassignedMatch, string.Empty);
+
+            return new RerunControlBridgeResolution(
+                RerunControlBridgeStatus.Ambiguous,
+                null,
+                "Multiple managers or unassigned control bridges exist; assign the bridge's Manager field explicitly to open its panel from this Inspector.");
+        }
+
+        private static RerunInteractiveControlBridge[] FindAllControlBridges()
         {
 #if UNITY_2023_1_OR_NEWER
-            return UnityEngine.Object.FindFirstObjectByType<RerunInteractiveControlBridge>();
+            return UnityEngine.Object.FindObjectsByType<RerunInteractiveControlBridge>(
+                FindObjectsInactive.Exclude, FindObjectsSortMode.None);
 #else
-            return UnityEngine.Object.FindObjectOfType<RerunInteractiveControlBridge>();
+            return UnityEngine.Object.FindObjectsOfType<RerunInteractiveControlBridge>();
+#endif
+        }
+
+        private static RerunManager[] FindAllManagers()
+        {
+#if UNITY_2023_1_OR_NEWER
+            return UnityEngine.Object.FindObjectsByType<RerunManager>(
+                FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+#else
+            return UnityEngine.Object.FindObjectsOfType<RerunManager>();
 #endif
         }
     }

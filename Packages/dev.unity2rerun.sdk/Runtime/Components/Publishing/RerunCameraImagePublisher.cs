@@ -4,6 +4,7 @@
 // Module: Runtime/Components/Publishing
 // Purpose: Provides a Unity Inspector publisher component for Rerun visualization data.
 
+using System;
 using UnityEngine;
 using UnityEngine.Profiling;
 using Unity.RerunSDK.Unity;
@@ -99,13 +100,31 @@ namespace Unity.RerunSDK.Unity.Publishers
 
         protected override GameObject ResolveDefaultEntityPathGameObject()
         {
-            var cam = ResolveCamera();
-            return cam != null ? cam.gameObject : gameObject;
+            return ResolveCameraGameObject(_camera, gameObject);
+        }
+
+        internal override GameObject ResolveDefaultEntityPathGameObjectForInspector(
+            Func<string, UnityEngine.Object> objectRefReader,
+            Func<string, int> enumIntReader)
+        {
+            var pendingCamera = objectRefReader != null ? objectRefReader("_camera") as Camera : _camera;
+            return ResolveCameraGameObject(pendingCamera, gameObject);
         }
 
         private Camera ResolveCamera()
         {
-            return _camera != null ? _camera : Camera.main;
+            return ResolveEffectiveCamera(_camera);
+        }
+
+        internal static Camera ResolveEffectiveCamera(Camera explicitCamera)
+        {
+            return explicitCamera != null ? explicitCamera : Camera.main;
+        }
+
+        private static GameObject ResolveCameraGameObject(Camera explicitCamera, GameObject self)
+        {
+            var cam = ResolveEffectiveCamera(explicitCamera);
+            return cam != null ? cam.gameObject : self;
         }
 
         private byte[] CaptureEncoded(Camera cam)

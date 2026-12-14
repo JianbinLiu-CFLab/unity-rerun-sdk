@@ -7,3 +7,4 @@
 using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("Unity.RerunSDK.Editor")]
+[assembly: InternalsVisibleTo("Unity.RerunSDK.Editor.Tests")]

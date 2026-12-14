@@ -96,35 +96,27 @@ namespace Unity.RerunSDK.Editor
             List<RerunInspectorDiagnostic> diagnostics)
         {
             var path = RerunInspectorDiagnostics.StringValue(serializedObject, "_entityPath");
-            if (string.IsNullOrWhiteSpace(path))
-            {
-                try
-                {
-                    diagnostics.Add(new RerunInspectorDiagnostic(
-                        RerunInspectorDiagnosticSeverity.Info,
-                        $"Entity Path: {RerunEntityPath.FromGameObject(publisher.gameObject).Value} (from GameObject hierarchy)."));
-                }
-                catch (Exception ex)
-                {
-                    diagnostics.Add(new RerunInspectorDiagnostic(
-                        RerunInspectorDiagnosticSeverity.Warning,
-                        $"Entity path fallback cannot be previewed: {ex.Message}"));
-                }
-                return;
-            }
-
             try
             {
-                var normalized = RerunEntityPath.FromString(path).Value;
+                var resolved = publisher.ResolveEntityPathForInspector(
+                    path,
+                    propName => serializedObject.FindProperty(propName)?.objectReferenceValue,
+                    propName => serializedObject.FindProperty(propName)?.intValue ?? 0,
+                    out var usesExplicitPath);
+
                 diagnostics.Add(new RerunInspectorDiagnostic(
                     RerunInspectorDiagnosticSeverity.Info,
-                    $"Entity Path: {normalized}."));
+                    usesExplicitPath
+                        ? $"Entity Path: {resolved}."
+                        : $"Entity Path: {resolved} (derived from resolved target hierarchy)."));
             }
             catch (Exception ex)
             {
                 diagnostics.Add(new RerunInspectorDiagnostic(
                     RerunInspectorDiagnosticSeverity.Warning,
-                    $"Entity Path is invalid: {ex.Message}"));
+                    string.IsNullOrWhiteSpace(path)
+                        ? $"Entity path fallback cannot be previewed: {ex.Message}"
+                        : $"Entity Path is invalid: {ex.Message}"));
             }
         }
 
@@ -330,11 +322,26 @@ namespace Unity.RerunSDK.Editor
                 return;
 
             var camera = cameraProp.objectReferenceValue as Camera;
+            if (camera != null)
+            {
+                diagnostics.Add(new RerunInspectorDiagnostic(
+                    RerunInspectorDiagnosticSeverity.Info,
+                    $"Camera: assigned {camera.name}."));
+                return;
+            }
+
+            var mainCamera = Camera.main;
+            if (mainCamera != null)
+            {
+                diagnostics.Add(new RerunInspectorDiagnostic(
+                    RerunInspectorDiagnosticSeverity.Info,
+                    $"Camera: Camera.main fallback will use {mainCamera.name}."));
+                return;
+            }
+
             diagnostics.Add(new RerunInspectorDiagnostic(
-                RerunInspectorDiagnosticSeverity.Info,
-                camera != null
-                    ? $"Camera: assigned {camera.name}."
-                    : "Camera: Camera.main fallback will be used."));
+                RerunInspectorDiagnosticSeverity.Warning,
+                "No Camera is assigned and no MainCamera (Camera.main) exists in the active scene. This publisher will emit no frames until a Camera is assigned or tagged MainCamera."));
         }
 
         private static void AddTargetFallbackDiagnostic(

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Module: Tests/Editor
-// Purpose: Comprehensive Unity EditMode behavioral tests for Phase 17 Inspector Preflight, safe repairs/Undo, and F3 wiring.
+// Purpose: Package-scoped Unity EditMode behavioral tests for Phase 17 Inspector Preflight, Undo repairs, and F3 wiring.
 
 using System.Linq;
 using NUnit.Framework;
@@ -17,14 +17,29 @@ namespace Unity.RerunSDK.Editor.Tests
 {
     public class RerunInspectorDiagnosticsTests
     {
-        [SetUp]
-        public void SetUp()
+        private SceneSetup[] _savedSceneSetup;
+
+        [OneTimeSetUp]
+        public void OneTimeSetUp()
         {
-            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            _savedSceneSetup = EditorSceneManager.GetSceneManagerSetup();
         }
 
-        [TearDown]
-        public void TearDown()
+        [OneTimeTearDown]
+        public void OneTimeTearDown()
+        {
+            if (_savedSceneSetup != null && _savedSceneSetup.Any(s => !string.IsNullOrEmpty(s.path)))
+            {
+                EditorSceneManager.RestoreSceneManagerSetup(_savedSceneSetup);
+            }
+            else
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            }
+        }
+
+        [SetUp]
+        public void SetUp()
         {
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         }
@@ -75,6 +90,30 @@ namespace Unity.RerunSDK.Editor.Tests
             Undo.PerformUndo();
             serialized.Update();
             Assert.AreEqual("../Packages/dev.unity2rerun.sdk/Recordings/fixed.rrd", serialized.FindProperty("_outputPath").stringValue);
+        }
+
+        [Test]
+        public void ManagerDiagnosticsEnforceCaseSensitiveTimestampToken()
+        {
+            var manager = new GameObject("Rerun").AddComponent<RerunManager>();
+            var serialized = new SerializedObject(manager);
+
+            foreach (var badTokenPath in new[] { "../build/RRD/record_{timestamp}.rrd", "../build/RRD/record_{Timestamp}.rrd" })
+            {
+                serialized.FindProperty("_outputPath").stringValue = badTokenPath;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+
+                var diags = RerunInspectorDiagnostics.CollectManagerDiagnostics(serialized, manager).ToList();
+                Assert.That(diags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                    d => d.Severity == RerunInspectorDiagnosticSeverity.Warning && d.Message.Contains("{TIMESTAMP}")),
+                    $"Expected case-sensitive timestamp warning for {badTokenPath}");
+            }
+
+            serialized.FindProperty("_outputPath").stringValue = "../build/RRD/record_{TIMESTAMP}.rrd";
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            var okDiags = RerunInspectorDiagnostics.CollectManagerDiagnostics(serialized, manager).ToList();
+            Assert.That(okDiags, Has.None.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Warning && d.Message.Contains("{TIMESTAMP}")));
         }
 
         [Test]
@@ -162,7 +201,7 @@ namespace Unity.RerunSDK.Editor.Tests
             Assert.IsTrue(serialized.FindProperty("_runInBackground").boolValue);
         }
 
-        // ---- Shared Publisher Preflight (Manager resolution, Entity Path, Cadence) ----
+        // ---- Shared Publisher Preflight (Manager resolution, Entity Path parity, Cadence, Camera states) ----
 
         [Test]
         public void PublisherDiagnosticsHandleZeroOneAndMultipleManagersWithUndoableAssign()
@@ -197,6 +236,134 @@ namespace Unity.RerunSDK.Editor.Tests
                 d => d.Severity == RerunInspectorDiagnosticSeverity.Warning && d.Message.Contains("Multiple RerunManager")));
             Assert.That(multiDiags, Has.None.Matches<RerunInspectorDiagnostic>(
                 d => d.RepairAction == RerunInspectorRepairAction.AssignFoundManager));
+        }
+
+        [Test]
+        public void PublisherEntityPathPreviewMatchesRuntimeAcrossTargetAwarePublishers()
+        {
+            new GameObject("Rerun").AddComponent<RerunManager>();
+
+            var targetGo = new GameObject("RobotArm");
+            var explicitCamGo = new GameObject("StereoLeftCam");
+            var explicitCam = explicitCamGo.AddComponent<Camera>();
+            var mainCamGo = new GameObject("MainSceneCam") { tag = "MainCamera" };
+            mainCamGo.AddComponent<Camera>();
+
+            // 1. Transform publisher with explicit Target (test both uncommitted and committed SerializedObject).
+            var transformPub = new GameObject("TransformHost").AddComponent<RerunTransformPublisher>();
+            var transformSo = new SerializedObject(transformPub);
+            transformSo.FindProperty("_target").objectReferenceValue = targetGo.transform;
+            var uncommittedTransformDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(transformSo, transformPub).ToList();
+            Assert.That(uncommittedTransformDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Message.Contains("world/RobotArm")), "Expected uncommitted Target preview to resolve to RobotArm.");
+            transformSo.ApplyModifiedPropertiesWithoutUndo();
+            var expectedTransformPath = transformPub.ResolveEntityPath();
+            var committedTransformDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(transformSo, transformPub).ToList();
+            Assert.That(committedTransformDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Message.Contains(expectedTransformPath)));
+
+            // 2. Scalar publisher: TransformPositionX uses Target; Fps stays on publisher host.
+            var scalarPub = new GameObject("ScalarHost").AddComponent<RerunScalarPublisher>();
+            var scalarSo = new SerializedObject(scalarPub);
+            scalarSo.FindProperty("_source").intValue = (int)RerunScalarSource.TransformPositionX;
+            scalarSo.FindProperty("_target").objectReferenceValue = targetGo.transform;
+            scalarSo.ApplyModifiedPropertiesWithoutUndo();
+            var expectedScalarTransformPath = scalarPub.ResolveEntityPath();
+            Assert.AreEqual("world/RobotArm", expectedScalarTransformPath);
+            var scalarTransformDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(scalarSo, scalarPub).ToList();
+            Assert.That(scalarTransformDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Message.Contains(expectedScalarTransformPath)));
+
+            scalarSo.FindProperty("_source").intValue = (int)RerunScalarSource.Fps;
+            scalarSo.ApplyModifiedPropertiesWithoutUndo();
+            var expectedScalarFpsPath = scalarPub.ResolveEntityPath();
+            Assert.AreEqual("world/ScalarHost", expectedScalarFpsPath);
+            var scalarFpsDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(scalarSo, scalarPub).ToList();
+            Assert.That(scalarFpsDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Message.Contains(expectedScalarFpsPath)));
+
+            // 3. CameraImage publisher: explicit Camera vs Camera.main fallback.
+            var camImgPub = new GameObject("CamImgHost").AddComponent<RerunCameraImagePublisher>();
+            var camImgSo = new SerializedObject(camImgPub);
+            var expectedMainCamImgPath = camImgPub.ResolveEntityPath();
+            Assert.AreEqual("world/MainSceneCam", expectedMainCamImgPath);
+            var mainCamImgDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(camImgSo, camImgPub).ToList();
+            Assert.That(mainCamImgDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Message.Contains(expectedMainCamImgPath)));
+
+            camImgSo.FindProperty("_camera").objectReferenceValue = explicitCam;
+            camImgSo.ApplyModifiedPropertiesWithoutUndo();
+            var expectedExplicitCamImgPath = camImgPub.ResolveEntityPath();
+            Assert.AreEqual("world/StereoLeftCam", expectedExplicitCamImgPath);
+            var explicitCamImgDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(camImgSo, camImgPub).ToList();
+            Assert.That(explicitCamImgDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Message.Contains(expectedExplicitCamImgPath)));
+
+            // 4. PinholeCamera publisher: explicit Camera vs Camera.main fallback (when _entityPath is empty).
+            var pinholePub = new GameObject("PinholeHost").AddComponent<RerunPinholeCameraPublisher>();
+            var pinholeSo = new SerializedObject(pinholePub);
+            pinholeSo.FindProperty("_entityPath").stringValue = string.Empty;
+            pinholeSo.ApplyModifiedPropertiesWithoutUndo();
+            var expectedMainPinholePath = pinholePub.ResolveEntityPath();
+            Assert.AreEqual("world/MainSceneCam", expectedMainPinholePath);
+            var mainPinholeDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(pinholeSo, pinholePub).ToList();
+            Assert.That(mainPinholeDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Message.Contains(expectedMainPinholePath)));
+
+            pinholeSo.FindProperty("_camera").objectReferenceValue = explicitCam;
+            pinholeSo.ApplyModifiedPropertiesWithoutUndo();
+            var expectedExplicitPinholePath = pinholePub.ResolveEntityPath();
+            Assert.AreEqual("world/StereoLeftCam", expectedExplicitPinholePath);
+            var explicitPinholeDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(pinholeSo, pinholePub).ToList();
+            Assert.That(explicitPinholeDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Message.Contains(expectedExplicitPinholePath)));
+        }
+
+        [Test]
+        public void CameraPublishersDistinguishExplicitMainAndMissingCameraStates()
+        {
+            new GameObject("Rerun").AddComponent<RerunManager>();
+
+            var camImgPub = new GameObject("CamImg").AddComponent<RerunCameraImagePublisher>();
+            var pinholePub = new GameObject("Pinhole").AddComponent<RerunPinholeCameraPublisher>();
+            var camImgSo = new SerializedObject(camImgPub);
+            var pinholeSo = new SerializedObject(pinholePub);
+
+            // State 1: Neither explicit camera nor Camera.main -> Warning for both publishers.
+            var imgNoCam = RerunInspectorDiagnostics.CollectPublisherDiagnostics(camImgSo, camImgPub).ToList();
+            var pinNoCam = RerunInspectorDiagnostics.CollectPublisherDiagnostics(pinholeSo, pinholePub).ToList();
+            Assert.That(imgNoCam, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Warning && d.Message.Contains("No Camera is assigned")));
+            Assert.That(pinNoCam, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Warning && d.Message.Contains("No Camera is assigned")));
+
+            // State 2: Camera.main exists -> Info naming Camera.main, no missing-camera warning.
+            var mainCamGo = new GameObject("PrimaryCam") { tag = "MainCamera" };
+            mainCamGo.AddComponent<Camera>();
+            var imgMainCam = RerunInspectorDiagnostics.CollectPublisherDiagnostics(camImgSo, camImgPub).ToList();
+            var pinMainCam = RerunInspectorDiagnostics.CollectPublisherDiagnostics(pinholeSo, pinholePub).ToList();
+            Assert.That(imgMainCam, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message.Contains("PrimaryCam")));
+            Assert.That(imgMainCam, Has.None.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Warning && d.Message.Contains("No Camera")));
+            Assert.That(pinMainCam, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message.Contains("PrimaryCam")));
+            Assert.That(pinMainCam, Has.None.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Warning && d.Message.Contains("No Camera")));
+
+            // State 3: Explicit camera assigned -> Info naming assigned camera.
+            var customCam = new GameObject("SensorCam").AddComponent<Camera>();
+            camImgSo.FindProperty("_camera").objectReferenceValue = customCam;
+            camImgSo.ApplyModifiedPropertiesWithoutUndo();
+            pinholeSo.FindProperty("_camera").objectReferenceValue = customCam;
+            pinholeSo.ApplyModifiedPropertiesWithoutUndo();
+
+            var imgExplicit = RerunInspectorDiagnostics.CollectPublisherDiagnostics(camImgSo, camImgPub).ToList();
+            var pinExplicit = RerunInspectorDiagnostics.CollectPublisherDiagnostics(pinholeSo, pinholePub).ToList();
+            Assert.That(imgExplicit, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message.Contains("assigned SensorCam")));
+            Assert.That(pinExplicit, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message.Contains("assigned SensorCam")));
         }
 
         [Test]
@@ -270,7 +437,7 @@ namespace Unity.RerunSDK.Editor.Tests
             Assert.That(camDiags, Has.Some.Matches<RerunInspectorDiagnostic>(d => d.Message.Contains("Image Height")));
             Assert.That(camDiags, Has.Some.Matches<RerunInspectorDiagnostic>(d => d.Message.Contains("JPEG Quality")));
             Assert.That(camDiags, Has.Some.Matches<RerunInspectorDiagnostic>(d => d.Message.Contains("Max Encoded Bytes")));
-            Assert.That(camDiags, Has.Some.Matches<RerunInspectorDiagnostic>(d => d.Message.Contains("Camera.main")));
+            Assert.That(camDiags, Has.Some.Matches<RerunInspectorDiagnostic>(d => d.Severity == RerunInspectorDiagnosticSeverity.Warning && d.Message.Contains("No Camera")));
 
             // 5. PinholeCamera
             var pinholePub = new GameObject("Pinhole").AddComponent<RerunPinholeCameraPublisher>();
@@ -326,7 +493,7 @@ namespace Unity.RerunSDK.Editor.Tests
             Assert.That(scanDiags, Has.Some.Matches<RerunInspectorDiagnostic>(d => d.Message.Contains("Point Radius")));
         }
 
-        // ---- Custom Editor Wiring, F3 SerializedProperties, and Edit-Mode Safety ----
+        // ---- Custom Editor Wiring, F3 SerializedProperties, Bridge Ownership, and Recording Smoke ----
 
         [Test]
         public void CustomEditorsBindExpectedTypesAndAllF3SerializedPropertiesExist()
@@ -399,53 +566,34 @@ namespace Unity.RerunSDK.Editor.Tests
         }
 
         [Test]
-        public void SampleSceneHasNoMissingScriptsAndPreflightRunsCleanly()
+        public void ManagerEditorResolvesControlBridgeOwnershipWithoutCrossManagerLeakage()
         {
-            const string sampleScenePath = "Assets/Scenes/SampleScene.unity";
-            if (!System.IO.File.Exists(sampleScenePath))
-                Assert.Ignore("SampleScene.unity is not present in this host project.");
+            var mgrA = new GameObject("Manager A").AddComponent<RerunManager>();
+            var bridge = new GameObject("Control Bridge").AddComponent<RerunInteractiveControlBridge>();
 
-            var scene = EditorSceneManager.OpenScene(sampleScenePath, OpenSceneMode.Single);
-            Assert.IsTrue(scene.IsValid(), "Failed to open SampleScene.unity.");
+            // Single manager + unassigned bridge -> Matched.
+            var singleRes = RerunManagerEditor.ResolveControlBridge(mgrA);
+            Assert.AreEqual(RerunManagerEditor.RerunControlBridgeStatus.Matched, singleRes.Status);
+            Assert.AreSame(bridge, singleRes.Bridge);
 
-            foreach (var root in scene.GetRootGameObjects())
-            {
-                foreach (var transform in root.GetComponentsInChildren<Transform>(includeInactive: true))
-                {
-                    Assert.AreEqual(
-                        0,
-                        GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(transform.gameObject),
-                        $"Missing script detected on GameObject '{transform.name}' in SampleScene.unity.");
-                }
-            }
+            // Second manager added with bridge still unassigned -> Ambiguous (must not guess).
+            var mgrB = new GameObject("Manager B").AddComponent<RerunManager>();
+            var ambigA = RerunManagerEditor.ResolveControlBridge(mgrA);
+            var ambigB = RerunManagerEditor.ResolveControlBridge(mgrB);
+            Assert.AreEqual(RerunManagerEditor.RerunControlBridgeStatus.Ambiguous, ambigA.Status);
+            Assert.AreEqual(RerunManagerEditor.RerunControlBridgeStatus.Ambiguous, ambigB.Status);
 
-            var managers = Object.FindObjectsByType<RerunManager>(FindObjectsInactive.Include, FindObjectsSortMode.None);
-            Assert.IsNotEmpty(managers, "Expected at least one RerunManager in SampleScene.unity.");
-            foreach (var mgr in managers)
-            {
-                var diags = RerunInspectorDiagnostics.CollectManagerDiagnostics(new SerializedObject(mgr), mgr);
-                Assert.IsNotEmpty(diags);
-                var editor = UnityEditor.Editor.CreateEditor(mgr);
-                try { Assert.IsInstanceOf<RerunManagerEditor>(editor); }
-                finally { Object.DestroyImmediate(editor); }
-            }
+            // Explicitly assign bridge to Manager B -> B matches, A sees None (not B's bridge).
+            var bridgeSo = new SerializedObject(bridge);
+            bridgeSo.FindProperty("_manager").objectReferenceValue = mgrB;
+            bridgeSo.ApplyModifiedPropertiesWithoutUndo();
 
-            var bridges = Object.FindObjectsByType<RerunInteractiveControlBridge>(FindObjectsInactive.Include, FindObjectsSortMode.None);
-            foreach (var bridge in bridges)
-            {
-                var so = new SerializedObject(bridge);
-                Assert.IsFalse(so.FindProperty("_startOnEnable").boolValue, "SampleScene control bridge must default _startOnEnable to false.");
-                var editor = UnityEditor.Editor.CreateEditor(bridge);
-                try { Assert.IsInstanceOf<RerunInteractiveControlBridgeEditor>(editor); }
-                finally { Object.DestroyImmediate(editor); }
-            }
-
-            var publishers = Object.FindObjectsByType<RerunPublisherBase>(FindObjectsInactive.Include, FindObjectsSortMode.None);
-            foreach (var pub in publishers)
-            {
-                var diags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(new SerializedObject(pub), pub);
-                Assert.IsNotEmpty(diags);
-            }
+            var resB = RerunManagerEditor.ResolveControlBridge(mgrB);
+            var resA = RerunManagerEditor.ResolveControlBridge(mgrA);
+            Assert.AreEqual(RerunManagerEditor.RerunControlBridgeStatus.Matched, resB.Status);
+            Assert.AreSame(bridge, resB.Bridge);
+            Assert.AreEqual(RerunManagerEditor.RerunControlBridgeStatus.None, resA.Status);
+            Assert.IsNull(resA.Bridge);
         }
 
         [Test]
@@ -477,7 +625,6 @@ namespace Unity.RerunSDK.Editor.Tests
                 Assert.IsTrue(System.IO.File.Exists(resolvedPath), $"Expected .rrd file at {resolvedPath}");
                 var bytes = System.IO.File.ReadAllBytes(resolvedPath);
                 Assert.Greater(bytes.Length, 64, "Expected non-trivial RRD payload with header, messages, and footer.");
-                // RRD magic header starts with "RRF2"
                 Assert.AreEqual((byte)'R', bytes[0]);
                 Assert.AreEqual((byte)'R', bytes[1]);
                 Assert.AreEqual((byte)'F', bytes[2]);

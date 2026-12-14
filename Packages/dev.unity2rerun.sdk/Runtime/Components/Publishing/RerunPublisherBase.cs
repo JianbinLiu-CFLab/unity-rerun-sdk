@@ -4,6 +4,7 @@
 // Module: Runtime/Components/Publishing
 // Purpose: Integrates managed Rerun logging with Unity runtime components.
 
+using System;
 using Unity.RerunSDK.Core;
 using UnityEngine;
 
@@ -132,7 +133,7 @@ namespace Unity.RerunSDK.Unity
 #endif
         }
 
-        private string ResolveEntityPath()
+        internal string ResolveEntityPath()
         {
             if (!string.IsNullOrEmpty(_entityPath))
                 return _entityPath;
@@ -140,9 +141,33 @@ namespace Unity.RerunSDK.Unity
             return RerunEntityPath.FromGameObject(ResolveDefaultEntityPathGameObject()).Value;
         }
 
+        internal string ResolveEntityPathForInspector(
+            string explicitEntityPath,
+            Func<string, UnityEngine.Object> objectRefReader,
+            Func<string, int> enumIntReader,
+            out bool usesExplicitPath)
+        {
+            if (!string.IsNullOrWhiteSpace(explicitEntityPath))
+            {
+                usesExplicitPath = true;
+                return RerunEntityPath.FromString(explicitEntityPath).Value;
+            }
+
+            usesExplicitPath = false;
+            var targetGo = ResolveDefaultEntityPathGameObjectForInspector(objectRefReader, enumIntReader);
+            return RerunEntityPath.FromGameObject(targetGo != null ? targetGo : gameObject).Value;
+        }
+
         protected virtual GameObject ResolveDefaultEntityPathGameObject()
         {
             return gameObject;
+        }
+
+        internal virtual GameObject ResolveDefaultEntityPathGameObjectForInspector(
+            Func<string, UnityEngine.Object> objectRefReader,
+            Func<string, int> enumIntReader)
+        {
+            return ResolveDefaultEntityPathGameObject();
         }
 
         protected void ResetRateLimiter()
