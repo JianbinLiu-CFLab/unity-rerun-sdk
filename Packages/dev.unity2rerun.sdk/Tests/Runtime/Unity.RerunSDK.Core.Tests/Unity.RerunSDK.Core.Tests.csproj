@@ -35,6 +35,7 @@
     <Compile Include="../../../Runtime/Core/RerunOutputSession.cs" Link="Core/RerunOutputSession.cs" />
     <Compile Include="../../../Runtime/Core/RerunPoint3DValue.cs" Link="Core/RerunPoint3DValue.cs" />
     <Compile Include="../../../Runtime/Core/RerunLiveState.cs" Link="Core/RerunLiveState.cs" />
+    <Compile Include="../../../Runtime/Core/RerunOutputMode.cs" Link="Core/RerunOutputMode.cs" />
     <Compile Include="../../../Runtime/Core/RerunRecordingCompression.cs" Link="Core/RerunRecordingCompression.cs" />
     <Compile Include="../../../Runtime/Encoding/IRerunEncoder.cs" Link="Encoding/IRerunEncoder.cs" />
     <Compile Include="../../../Runtime/Encoding/RerunTuidGenerator.cs" Link="Encoding/RerunTuidGenerator.cs" />
@@ -56,12 +57,14 @@
     <Compile Include="../../../Runtime/IO/Rrd/RrdFooterBuilder.cs" Link="IO/RrdFooterBuilder.cs" />
     <Compile Include="../../../Runtime/IO/Rrd/RrdRerunBackend.cs" Link="IO/RrdRerunBackend.cs" />
     <Compile Include="../../../Runtime/Transport/CompositeRerunBackend.cs" Link="Transport/CompositeRerunBackend.cs" />
+    <Compile Include="../../../Runtime/Transport/RerunLiveBackendInit.cs" Link="Transport/RerunLiveBackendInit.cs" />
     <Compile Include="../../../Runtime/Transport/RerunTransportStatsSnapshot.cs" Link="Transport/RerunTransportStatsSnapshot.cs" />
     <Compile Include="../../../Runtime/Transport/Grpc/RerunGrpcEndpoint.cs" Link="Transport/RerunGrpcEndpoint.cs" />
     <Compile Include="../../../Runtime/Transport/Grpc/RerunGrpcViewerProbe.cs" Link="Transport/RerunGrpcViewerProbe.cs" />
     <Compile Include="../../../Runtime/Transport/Grpc/RerunGrpcClient.cs" Link="Transport/RerunGrpcClient.cs" />
     <Compile Include="../../../Runtime/Components/Publishing/RerunPublishRateLimiter.cs" Link="Components/Publishing/RerunPublishRateLimiter.cs" />
     <Compile Include="../../../Runtime/Components/Control/RerunControlContracts.cs" Link="Components/Control/RerunControlContracts.cs" />
+    <Compile Include="../../../Runtime/Components/Control/RerunControlHttpParser.cs" Link="Components/Control/RerunControlHttpParser.cs" />
     <Compile Include="../../../Runtime/Components/Control/RerunControlServer.cs" Link="Components/Control/RerunControlServer.cs" />
     <Compile Include="../../../Runtime/Components/Publishing/RerunScalarSource.cs" Link="Components/Publishing/RerunScalarSource.cs" />
     <Compile Include="../../../Runtime/Components/Publishing/RerunScalarSourceEvaluator.cs" Link="Components/Publishing/RerunScalarSourceEvaluator.cs" />

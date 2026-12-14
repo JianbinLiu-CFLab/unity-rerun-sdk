@@ -45,16 +45,23 @@ Optional streams:
 
 ## Sidecar Control
 
-The bridge defaults to `http://127.0.0.1:18765/`. If that port is busy, it falls back to a random free loopback port. Use the runtime Control URL field in the Inspector, or the `logs/rerun/control` TextLog stream, to find the actual URL.
+The bridge is disabled by default (`_startOnEnable = false`) and restricted to the Unity Editor by default (`_allowInStandalonePlayer = false`). When started, it binds only to `127.0.0.1` on preferred port `18765` (falling back to a free loopback port if busy) and generates a fresh 256-bit per-session capability token.
 
-The sidecar is intentionally local-only:
+To open the panel during Play Mode:
 
-- no remote bind
-- no TLS
-- no authentication
-- intended for local Editor sample control
+1. Select the GameObject with `RerunInteractiveControlBridge`.
+2. In the Inspector (or component context menu), click **Start Control Server** (unless you explicitly enabled `_startOnEnable`).
+3. Click **Open Authorized Control Panel** (or **Copy Authorized URL**).
 
-The sidecar exposes action buttons, writable `cube.color` and `cube.scale` state, pose state, current color, command count, last command, and the current control URL.
+The sidecar enforces:
+
+- loopback-only bind (`127.0.0.1`)
+- per-start 256-bit capability token (`AuthorizedControlUrl` for `GET /`, and `X-Rerun-Control-Token` or `Authorization: Bearer` for `/state` and `/command`)
+- loopback `Host` and same-origin `Origin` checks
+- `Content-Type: application/json` for `POST /command`, plus request size, timeout, and concurrency limits
+- session token kept out of Console output and `logs/rerun/control` RRD recordings
+
+The sidecar exposes action buttons, writable `cube.color` and `cube.scale` state, pose state, current color, command count, last command, and the base control URL.
 
 ## Manual Acceptance
 

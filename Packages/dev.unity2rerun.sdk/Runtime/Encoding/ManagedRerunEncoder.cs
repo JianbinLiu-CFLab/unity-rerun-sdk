@@ -4,6 +4,8 @@
 // Module: Runtime/Encoding
 // Purpose: Defines managed Rerun encoding primitives used by RRD files and live transport.
 
+#nullable disable
+
 using System;
 using System.Collections.Generic;
 using Unity.RerunSDK.Core;
@@ -18,15 +20,24 @@ namespace Unity.RerunSDK.Encoding
     internal class ManagedRerunEncoder : IRerunEncoder
     {
         private readonly RerunRecordingCompression _recordingCompression;
+        private readonly RerunPayloadTargets _payloadTargets;
 
         public ManagedRerunEncoder()
-            : this(RerunRecordingCompression.None)
+            : this(RerunRecordingCompression.None, RerunPayloadTargets.Both)
         {
         }
 
         public ManagedRerunEncoder(RerunRecordingCompression recordingCompression)
+            : this(recordingCompression, RerunPayloadTargets.Both)
+        {
+        }
+
+        public ManagedRerunEncoder(
+            RerunRecordingCompression recordingCompression,
+            RerunPayloadTargets payloadTargets)
         {
             _recordingCompression = recordingCompression;
+            _payloadTargets = payloadTargets == 0 ? RerunPayloadTargets.Both : payloadTargets;
         }
 
         /// <summary>
@@ -35,8 +46,13 @@ namespace Unity.RerunSDK.Encoding
         public EncodedRerunMessage EncodeSetStoreInfoMessage(string recordingId, string applicationId)
         {
             var nowNs = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1_000_000;
-            var rrdPayload = RerunProtobufEncoding.EncodeSetStoreInfo(recordingId, applicationId, nowNs, 1);
-            var grpcPayload = RerunProtobufEncoding.WrapSetStoreInfoAsLogMsg(rrdPayload);
+            var encodedStoreInfo = RerunProtobufEncoding.EncodeSetStoreInfo(recordingId, applicationId, nowNs, 1);
+            var includeRrd = (_payloadTargets & RerunPayloadTargets.Rrd) != 0;
+            var includeGrpc = (_payloadTargets & RerunPayloadTargets.Grpc) != 0;
+            var rrdPayload = includeRrd ? encodedStoreInfo : Array.Empty<byte>();
+            var grpcPayload = includeGrpc
+                ? RerunProtobufEncoding.WrapSetStoreInfoAsLogMsg(encodedStoreInfo)
+                : Array.Empty<byte>();
 
             return new EncodedRerunMessage(
                 MsgKindSetStoreInfo, rrdPayload, grpcPayload,
@@ -229,33 +245,58 @@ namespace Unity.RerunSDK.Encoding
             RerunTuid chunkId, byte[] arrowIpc, bool isStatic,
             RrdManifestChunkInfo manifestInfo)
         {
-            var rrdArrowPayload = RerunArrowPayloadCompression.EncodeForRecording(
-                arrowIpc, _recordingCompression, out var rrdCompression);
+            var includeRrd = (_payloadTargets & RerunPayloadTargets.Rrd) != 0;
+            var includeGrpc = (_payloadTargets & RerunPayloadTargets.Grpc) != 0;
 
-            var rrdPayload = RerunProtobufEncoding.EncodeArrowMsg(
-                recordingId, applicationId,
-                chunkId.TimeNs, chunkId.Inc,
-                compression: (int)rrdCompression, (ulong)arrowIpc.Length, rrdArrowPayload,
-                isStatic: isStatic);
+            byte[] rrdPayload;
+            RrdManifestChunkInfo effectiveManifest;
+            if (includeRrd)
+            {
+                var rrdArrowPayload = RerunArrowPayloadCompression.EncodeForRecording(
+                    arrowIpc, _recordingCompression, out var rrdCompression);
 
-            var grpcArrowPayload = RerunProtobufEncoding.EncodeArrowMsg(
-                recordingId, applicationId,
-                chunkId.TimeNs, chunkId.Inc,
-                compression: (int)RerunCommon.Compression.None, (ulong)arrowIpc.Length, arrowIpc,
-                isStatic: isStatic);
+                rrdPayload = RerunProtobufEncoding.EncodeArrowMsg(
+                    recordingId, applicationId,
+                    chunkId.TimeNs, chunkId.Inc,
+                    compression: (int)rrdCompression, (ulong)arrowIpc.Length, rrdArrowPayload,
+                    isStatic: isStatic);
+                effectiveManifest = manifestInfo;
+            }
+            else
+            {
+                rrdPayload = Array.Empty<byte>();
+                effectiveManifest = null;
+            }
 
-            var grpcPayload = RerunProtobufEncoding.WrapArrowMsgAsLogMsg(grpcArrowPayload);
+            byte[] grpcPayload;
+            if (includeGrpc)
+            {
+                var grpcArrowPayload = RerunProtobufEncoding.EncodeArrowMsg(
+                    recordingId, applicationId,
+                    chunkId.TimeNs, chunkId.Inc,
+                    compression: (int)RerunCommon.Compression.None, (ulong)arrowIpc.Length, arrowIpc,
+                    isStatic: isStatic);
+
+                grpcPayload = RerunProtobufEncoding.WrapArrowMsgAsLogMsg(grpcArrowPayload);
+            }
+            else
+            {
+                grpcPayload = Array.Empty<byte>();
+            }
 
             return new EncodedRerunMessage(MsgKindArrowMsg, rrdPayload, grpcPayload,
-                isStoreInfo: false, isStatic: isStatic, manifestChunkInfo: manifestInfo);
+                isStoreInfo: false, isStatic: isStatic, manifestChunkInfo: effectiveManifest);
         }
 
-        private static RrdManifestChunkInfo CreateManifestInfo(
+        private RrdManifestChunkInfo CreateManifestInfo(
             string recordingId, string applicationId,
             string entityPath, RerunTuid chunkId, bool isStatic,
             byte[] arrowIpc, Apache.Arrow.Schema schema,
             IReadOnlyList<RerunTimelineEntry> timelines)
         {
+            if ((_payloadTargets & RerunPayloadTargets.Rrd) == 0)
+                return null;
+
             return RrdManifestChunkInfo.FromSchema(
                 recordingId,
                 applicationId,

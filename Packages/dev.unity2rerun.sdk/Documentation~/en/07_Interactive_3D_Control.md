@@ -13,7 +13,9 @@ Phase 8 added a visible end-to-end demo for Unity2Rerun. Phase 10 polished it in
 
 ## Sidecar Control
 
-The sidecar binds only to `127.0.0.1`. The default port is `18765`; if it is unavailable, the server falls back to a random free loopback port and logs the actual URL.
+The sidecar binds only to `127.0.0.1` and is disabled by default (`_startOnEnable = false`, Editor-only unless `_allowInStandalonePlayer` is explicitly enabled). The default preferred port is `18765`; if it is unavailable, the server falls back to a random free loopback port and logs the actual URL.
+
+Each `Start()` generates a cryptographically random 256-bit per-session capability token exposed via `AuthorizedControlUrl` (`http://127.0.0.1:<port>/?token=<token>`). All routes require valid loopback `Host` and same-origin `Origin` headers plus the session token (`X-Rerun-Control-Token` or `Authorization: Bearer <token>`, with `?token=` accepted only on `GET /`). `POST /command` requires `Content-Type: application/json`, and the parser enforces request-line, header, body-size (`16 KiB`), total-deadline, and concurrency limits.
 
 Keep `Run In Background` enabled on `RerunManager`. The sidecar receives commands on a background HTTP thread, then applies them from Unity `Update`; Unity must continue ticking while the browser or Rerun Viewer has focus.
 

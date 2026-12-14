@@ -222,18 +222,15 @@ public class TransportTests
     }
 
     [Fact]
-    public void Viewer_probe_accepts_tcp_listener()
+    public void Viewer_probe_rejects_plain_tcp_listener()
     {
-        // Probe is now TCP-only: any open port is considered "listening".
-        // The actual Grpc handshake is deferred to RerunGrpcClient background reconnect.
+        // A bare TCP listener without an HTTP/2 SETTINGS handshake must NOT be treated as a Rerun Viewer.
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         try
         {
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            Assert.True(SpinWait.SpinUntil(
-                () => RerunGrpcViewerProbe.IsViewerListening($"http://127.0.0.1:{port}", timeoutMs: 500),
-                TimeSpan.FromSeconds(2)));
+            Assert.False(RerunGrpcViewerProbe.IsViewerListening($"http://127.0.0.1:{port}", timeoutMs: 250));
         }
         finally
         {

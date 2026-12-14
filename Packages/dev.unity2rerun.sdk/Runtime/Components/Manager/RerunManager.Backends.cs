@@ -52,8 +52,8 @@ namespace Unity.RerunSDK.Unity
 
             try
             {
-                _encoder = new ManagedRerunEncoder(_recordingCompression);
-                BuildBackend();
+                var payloadTargets = BuildBackend();
+                _encoder = new ManagedRerunEncoder(_recordingCompression, payloadTargets);
                 _runtime = new RerunRuntime(_applicationId, _backend);
                 _runtime.Start();
 
@@ -77,10 +77,9 @@ namespace Unity.RerunSDK.Unity
             }
         }
 
-        private void BuildBackend()
+        private RerunPayloadTargets BuildBackend()
         {
             IRerunBackend fileBackend = null;
-            IRerunBackend liveBackend = null;
 
             if (_outputMode == RerunOutputMode.FileOnly || _outputMode == RerunOutputMode.FileAndLive)
             {
@@ -93,32 +92,14 @@ namespace Unity.RerunSDK.Unity
                 fileBackend = new RrdRerunBackend(_rrdWriter);
             }
 
-            if (_outputMode == RerunOutputMode.LiveOnly || _outputMode == RerunOutputMode.FileAndLive)
-            {
-                var ep = RerunGrpcEndpoint.Parse(_liveEndpoint);
-                _launcher = new RerunViewerLauncher();
+            var liveInit = RerunLiveBackendInit.Initialize(
+                _outputMode,
+                CreateLiveBackend,
+                CleanupLiveResources,
+                message => Debug.LogWarning($"[Rerun] {message}"));
 
-                LiveState = RerunLiveState.LaunchingViewer;
-                bool viewerReady = _launcher.EnsureViewerRunning(
-                    ep, _viewerExecutablePath, _autoLaunchViewer, Math.Max(_connectTimeoutMs, 10000));
-
-                if (!viewerReady)
-                {
-                    LiveState = RerunLiveState.Failed;
-                    Debug.LogWarning("[Rerun] Viewer not available; live transport disabled for this session." +
-                        (_outputMode != RerunOutputMode.LiveOnly ? " .rrd path continues." : ""));
-                    if (_outputMode == RerunOutputMode.LiveOnly)
-                        throw new InvalidOperationException("Live-only mode requires a running Rerun Viewer");
-                    // FileAndLive: fall through to file-only
-                }
-                else
-                {
-                    LiveState = RerunLiveState.Connecting;
-                    _grpcClient = new RerunGrpcClient(ep, _connectTimeoutMs, _reconnectDelayMs, _maxLiveQueueMessages);
-                    liveBackend = new GrpcRerunBackend(_grpcClient);
-                    // Connected will be set when the first WriteMessages stream succeeds (Phase 4.5)
-                }
-            }
+            LiveState = liveInit.LiveState;
+            var liveBackend = liveInit.LiveBackend;
 
             if (fileBackend != null && liveBackend != null)
                 _backend = new CompositeRerunBackend(fileBackend, liveBackend);
@@ -126,6 +107,51 @@ namespace Unity.RerunSDK.Unity
                 _backend = liveBackend;
             else
                 _backend = fileBackend!;
+
+            return liveInit.PayloadTargets;
+        }
+
+        private IRerunBackend CreateLiveBackend()
+        {
+            var ep = RerunGrpcEndpoint.Parse(_liveEndpoint);
+            ep.ValidateTransportSecurity(_allowInsecureRemoteEndpoint);
+            _launcher = new RerunViewerLauncher();
+
+            LiveState = RerunLiveState.LaunchingViewer;
+            var viewerReady = _launcher.EnsureViewerRunning(
+                ep,
+                _viewerExecutablePath,
+                _autoLaunchViewer,
+                allowAttachToExistingViewer: _allowAttachToExistingViewer || !_autoLaunchViewer,
+                expectedServerCertSha256: _liveExpectedServerCertSha256,
+                launchTimeoutMs: Math.Max(_connectTimeoutMs, 10000),
+                resolvedEndpoint: out var resolvedEndpoint);
+
+            if (!viewerReady)
+                return null;
+
+            var effectiveAuthToken = RerunLiveBackendInit.ResolveRuntimeAuthToken(_liveAuthToken);
+            _grpcClient = new RerunGrpcClient(
+                resolvedEndpoint,
+                _connectTimeoutMs,
+                _reconnectDelayMs,
+                _maxLiveQueueMessages,
+                _maxLiveQueueBytes,
+                _maxLiveSingleMessageBytes,
+                _liveWriteTimeoutMs,
+                effectiveAuthToken,
+                _liveExpectedServerCertSha256,
+                _allowInsecureRemoteEndpoint);
+            return new GrpcRerunBackend(_grpcClient);
+        }
+
+        private void CleanupLiveResources()
+        {
+            _grpcClient?.Dispose();
+            _grpcClient = null;
+
+            _launcher?.StopOwnedProcess();
+            _launcher = null;
         }
         /// <summary>
         /// Handles the StopRecording workflow for this component.

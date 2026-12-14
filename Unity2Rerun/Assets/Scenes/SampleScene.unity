@@ -732,7 +732,7 @@ MonoBehaviour:
   _manager: {fileID: 0}
   _target: {fileID: 0}
   _preferredPort: 18765
-  _startOnEnable: 1
+  _startOnEnable: 0
   _controlUrl: 
 --- !u!114 &2143498623
 MonoBehaviour:
