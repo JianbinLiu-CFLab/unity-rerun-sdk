@@ -107,14 +107,33 @@ namespace Unity.RerunSDK.Editor
                 diagnostics.Add(new RerunInspectorDiagnostic(
                     RerunInspectorDiagnosticSeverity.Info,
                     usesExplicitPath
-                        ? $"Entity Path: {resolved}."
+                        ? $"Entity Path: {resolved}"
                         : $"Entity Path: {resolved} (derived from resolved target hierarchy)."));
+
+                if (!usesExplicitPath)
+                    return;
+
+                if (string.IsNullOrWhiteSpace(resolved))
+                {
+                    diagnostics.Add(new RerunInspectorDiagnostic(
+                        RerunInspectorDiagnosticSeverity.Warning,
+                        "Entity Path is whitespace-only. Runtime emits this literal string instead of falling back to the target hierarchy; clear the field to use the default path."));
+                    return;
+                }
+
+                var normalized = RerunEntityPath.FromString(resolved).Value;
+                if (!string.Equals(normalized, resolved, StringComparison.Ordinal))
+                {
+                    diagnostics.Add(new RerunInspectorDiagnostic(
+                        RerunInspectorDiagnosticSeverity.Info,
+                        $"Entity Path contains unnormalized characters or slashes (runtime emits '{resolved}' literally; normalized form is '{normalized}')."));
+                }
             }
             catch (Exception ex)
             {
                 diagnostics.Add(new RerunInspectorDiagnostic(
                     RerunInspectorDiagnosticSeverity.Warning,
-                    string.IsNullOrWhiteSpace(path)
+                    string.IsNullOrEmpty(path)
                         ? $"Entity path fallback cannot be previewed: {ex.Message}"
                         : $"Entity Path is invalid: {ex.Message}"));
             }

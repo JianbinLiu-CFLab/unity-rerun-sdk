@@ -22,6 +22,19 @@ namespace Unity.RerunSDK.Editor.Tests
         [OneTimeSetUp]
         public void OneTimeSetUp()
         {
+            if (!Application.isBatchMode)
+            {
+                for (var i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
+                {
+                    var openScene = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
+                    if (openScene.isDirty || (string.IsNullOrEmpty(openScene.path) && openScene.rootCount > 0))
+                    {
+                        Assert.Inconclusive(
+                            "Save or close dirty/unsaved scenes before running RerunInspectorDiagnosticsTests to avoid discarding unsaved work.");
+                    }
+                }
+            }
+
             _savedSceneSetup = EditorSceneManager.GetSceneManagerSetup();
         }
 
@@ -389,9 +402,59 @@ namespace Unity.RerunSDK.Editor.Tests
 
             var validDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(serialized, cameraPublisher).ToList();
             Assert.That(validDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
-                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message.Contains("world/camera")));
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message == "Entity Path: world/camera"));
             Assert.That(validDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
                 d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message.Contains("10 Hz")));
+        }
+
+        [Test]
+        public void ExplicitEntityPathPreviewMatchesRuntimeForEmptyWhitespaceNormalAndSpecialInputs()
+        {
+            new GameObject("Rerun").AddComponent<RerunManager>();
+            var publisher = new GameObject("SensorHost").AddComponent<RerunTextLogPublisher>();
+            var so = new SerializedObject(publisher);
+
+            // 1. Empty string -> target GameObject path
+            so.FindProperty("_entityPath").stringValue = string.Empty;
+            so.ApplyModifiedPropertiesWithoutUndo();
+            var emptyRuntime = publisher.ResolveEntityPath();
+            var emptyDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(so, publisher).ToList();
+            Assert.AreEqual("world/SensorHost", emptyRuntime);
+            Assert.That(emptyDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message.Contains(emptyRuntime)));
+
+            // 2. Whitespace-only -> runtime emits literal whitespace, Inspector shows literal path + warns
+            so.FindProperty("_entityPath").stringValue = "   ";
+            so.ApplyModifiedPropertiesWithoutUndo();
+            var wsRuntime = publisher.ResolveEntityPath();
+            var wsDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(so, publisher).ToList();
+            Assert.AreEqual("   ", wsRuntime);
+            Assert.That(wsDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message == $"Entity Path: {wsRuntime}"));
+            Assert.That(wsDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Warning && d.Message.Contains("whitespace-only")));
+
+            // 3. Normal explicit path -> exact match, no unnormalized/invalid note
+            so.FindProperty("_entityPath").stringValue = "world/robot";
+            so.ApplyModifiedPropertiesWithoutUndo();
+            var normalRuntime = publisher.ResolveEntityPath();
+            var normalDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(so, publisher).ToList();
+            Assert.AreEqual("world/robot", normalRuntime);
+            Assert.That(normalDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message == "Entity Path: world/robot"));
+            Assert.That(normalDiags, Has.None.Matches<RerunInspectorDiagnostic>(
+                d => d.Message.Contains("unnormalized") || d.Message.Contains("invalid")));
+
+            // 4. Special characters -> runtime emits literal string, Inspector shows exact runtime string + normalization note
+            so.FindProperty("_entityPath").stringValue = "world/my cam";
+            so.ApplyModifiedPropertiesWithoutUndo();
+            var specialRuntime = publisher.ResolveEntityPath();
+            var specialDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(so, publisher).ToList();
+            Assert.AreEqual("world/my cam", specialRuntime);
+            Assert.That(specialDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message == "Entity Path: world/my cam"));
+            Assert.That(specialDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message.Contains("unnormalized")));
         }
 
         // ---- Publisher-Specific Preflight Coverage (All 8 Publishers) ----
@@ -576,7 +639,18 @@ namespace Unity.RerunSDK.Editor.Tests
             Assert.AreEqual(RerunManagerEditor.RerunControlBridgeStatus.Matched, singleRes.Status);
             Assert.AreSame(bridge, singleRes.Bridge);
 
-            // Second manager added with bridge still unassigned -> Ambiguous (must not guess).
+            // Inactive second manager must NOT match the unassigned bridge owned by the sole active manager.
+            var inactiveGo = new GameObject("Inactive Manager");
+            var inactiveMgr = inactiveGo.AddComponent<RerunManager>();
+            inactiveGo.SetActive(false);
+            var inactiveRes = RerunManagerEditor.ResolveControlBridge(inactiveMgr);
+            Assert.AreEqual(RerunManagerEditor.RerunControlBridgeStatus.None, inactiveRes.Status);
+            Assert.IsNull(inactiveRes.Bridge);
+            var activeStillMatched = RerunManagerEditor.ResolveControlBridge(mgrA);
+            Assert.AreEqual(RerunManagerEditor.RerunControlBridgeStatus.Matched, activeStillMatched.Status);
+            Object.DestroyImmediate(inactiveGo);
+
+            // Second active manager added with bridge still unassigned -> Ambiguous (must not guess).
             var mgrB = new GameObject("Manager B").AddComponent<RerunManager>();
             var ambigA = RerunManagerEditor.ResolveControlBridge(mgrA);
             var ambigB = RerunManagerEditor.ResolveControlBridge(mgrB);

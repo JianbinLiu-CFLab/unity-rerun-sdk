@@ -21,6 +21,19 @@ namespace Unity2Rerun.Host.Editor.Tests
         [OneTimeSetUp]
         public void OneTimeSetUp()
         {
+            if (!Application.isBatchMode)
+            {
+                for (var i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
+                {
+                    var openScene = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
+                    if (openScene.isDirty || (string.IsNullOrEmpty(openScene.path) && openScene.rootCount > 0))
+                    {
+                        Assert.Inconclusive(
+                            "Save or close dirty/unsaved scenes before running SampleSceneIntegrationTests to avoid discarding unsaved work.");
+                    }
+                }
+            }
+
             _savedSceneSetup = EditorSceneManager.GetSceneManagerSetup();
         }
 

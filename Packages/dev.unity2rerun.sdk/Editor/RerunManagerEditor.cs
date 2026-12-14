@@ -340,11 +340,11 @@ namespace Unity.RerunSDK.Editor
                     "Multiple control bridges are assigned to this RerunManager; inspect each bridge component directly.");
             }
 
-            if (unassignedCount == 0)
+            if (unassignedCount == 0 || manager == null || !manager.isActiveAndEnabled)
                 return new RerunControlBridgeResolution(RerunControlBridgeStatus.None, null, string.Empty);
 
             var managers = FindAllManagers();
-            if (managers.Length == 1 && unassignedCount == 1)
+            if (managers.Length == 1 && managers[0] == manager && unassignedCount == 1)
                 return new RerunControlBridgeResolution(RerunControlBridgeStatus.Matched, unassignedMatch, string.Empty);
 
             return new RerunControlBridgeResolution(

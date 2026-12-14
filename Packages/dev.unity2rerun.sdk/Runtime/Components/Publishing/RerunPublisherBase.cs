@@ -147,10 +147,10 @@ namespace Unity.RerunSDK.Unity
             Func<string, int> enumIntReader,
             out bool usesExplicitPath)
         {
-            if (!string.IsNullOrWhiteSpace(explicitEntityPath))
+            if (!string.IsNullOrEmpty(explicitEntityPath))
             {
                 usesExplicitPath = true;
-                return RerunEntityPath.FromString(explicitEntityPath).Value;
+                return explicitEntityPath;
             }
 
             usesExplicitPath = false;
