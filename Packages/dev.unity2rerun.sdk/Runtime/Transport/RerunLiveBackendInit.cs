@@ -78,6 +78,22 @@ namespace Unity.RerunSDK.Transport
             if (createLiveBackend == null)
                 throw new ArgumentNullException(nameof(createLiveBackend));
 
+            var cleanedUp = false;
+            void RunCleanupOnce()
+            {
+                if (cleanedUp)
+                    return;
+                cleanedUp = true;
+                try
+                {
+                    cleanupFailedLive?.Invoke();
+                }
+                catch (Exception cleanupEx)
+                {
+                    logWarning?.Invoke($"Live transport cleanup failed ({cleanupEx.Message}).");
+                }
+            }
+
             try
             {
                 var liveBackend = createLiveBackend();
@@ -93,7 +109,7 @@ namespace Unity.RerunSDK.Transport
                         failureReason: "");
                 }
 
-                cleanupFailedLive?.Invoke();
+                RunCleanupOnce();
                 const string unavailableMessage = "Verified HTTP/2 Viewer not available; live transport disabled for this session.";
                 if (outputMode == RerunOutputMode.LiveOnly)
                 {
@@ -110,7 +126,7 @@ namespace Unity.RerunSDK.Transport
             }
             catch (Exception ex)
             {
-                cleanupFailedLive?.Invoke();
+                RunCleanupOnce();
                 if (outputMode == RerunOutputMode.LiveOnly)
                     throw;
 

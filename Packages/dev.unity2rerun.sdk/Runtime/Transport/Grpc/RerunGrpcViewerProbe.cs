@@ -36,7 +36,7 @@ namespace Unity.RerunSDK.Transport.Grpc
             int timeoutMs = 500,
             string expectedServerCertSha256 = null)
         {
-            return ProbeHttp2Endpoint(grpcAddress, Math.Max(50, timeoutMs), expectedServerCertSha256);
+            return ProbeHttp2Endpoint(grpcAddress, Math.Max(1, timeoutMs), expectedServerCertSha256);
         }
 
         /// <summary>
@@ -154,17 +154,21 @@ namespace Unity.RerunSDK.Transport.Grpc
                 return false;
 
             var port = uri.Port > 0 ? uri.Port : (isTls ? 443 : 80);
+            var budgetMs = Math.Max(1, timeoutMs);
+            var stopwatch = Stopwatch.StartNew();
 
             try
             {
                 using var client = new TcpClient();
+                var remaining = RemainingBudgetMs(stopwatch, budgetMs);
+                if (remaining <= 0)
+                    return false;
+
                 var result = client.BeginConnect(uri.Host, port, null, null);
-                if (!result.AsyncWaitHandle.WaitOne(TimeSpan.FromMilliseconds(timeoutMs)))
+                if (!result.AsyncWaitHandle.WaitOne(TimeSpan.FromMilliseconds(remaining)))
                     return false;
 
                 client.EndConnect(result);
-                client.ReceiveTimeout = timeoutMs;
-                client.SendTimeout = timeoutMs;
 
                 using var networkStream = client.GetStream();
                 Stream transportStream = networkStream;
@@ -173,6 +177,13 @@ namespace Unity.RerunSDK.Transport.Grpc
                 {
                     if (isTls)
                     {
+                        remaining = RemainingBudgetMs(stopwatch, budgetMs);
+                        if (remaining <= 0)
+                            return false;
+
+                        client.ReceiveTimeout = remaining;
+                        client.SendTimeout = remaining;
+
                         var pin = expectedServerCertSha256;
                         sslStream = new SslStream(
                             networkStream,
@@ -188,10 +199,22 @@ namespace Unity.RerunSDK.Transport.Grpc
                             TargetHost = uri.Host,
                             ApplicationProtocols = new List<SslApplicationProtocol> { SslApplicationProtocol.Http2 }
                         };
-                        using var tlsCts = new CancellationTokenSource(timeoutMs);
+                        using var tlsCts = new CancellationTokenSource(remaining);
+                        using var abortRegistration = tlsCts.Token.Register(() =>
+                        {
+                            try { client.Close(); }
+                            catch { /* best-effort */ }
+                        });
                         sslStream.AuthenticateAsClientAsync(authOptions, tlsCts.Token).GetAwaiter().GetResult();
                         transportStream = sslStream;
                     }
+
+                    remaining = RemainingBudgetMs(stopwatch, budgetMs);
+                    if (remaining <= 0)
+                        return false;
+                    client.SendTimeout = remaining;
+                    if (transportStream.CanTimeout)
+                        transportStream.WriteTimeout = remaining;
 
                     transportStream.Write(Http2ClientPrefaceAndSettings, 0, Http2ClientPrefaceAndSettings.Length);
                     transportStream.Flush();
@@ -201,6 +224,13 @@ namespace Unity.RerunSDK.Transport.Grpc
                     var totalRead = 0;
                     while (totalRead < frameHeader.Length)
                     {
+                        remaining = RemainingBudgetMs(stopwatch, budgetMs);
+                        if (remaining <= 0)
+                            return false;
+                        client.ReceiveTimeout = remaining;
+                        if (transportStream.CanTimeout)
+                            transportStream.ReadTimeout = remaining;
+
                         var read = transportStream.Read(frameHeader, totalRead, frameHeader.Length - totalRead);
                         if (read <= 0)
                             return false;
@@ -228,6 +258,11 @@ namespace Unity.RerunSDK.Transport.Grpc
             {
                 return false;
             }
+        }
+
+        private static int RemainingBudgetMs(Stopwatch stopwatch, int budgetMs)
+        {
+            return budgetMs - (int)stopwatch.ElapsedMilliseconds;
         }
 
         private static bool IsPortOpen(string grpcAddress, int timeoutMs)

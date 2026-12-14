@@ -90,6 +90,12 @@ namespace Unity.RerunSDK.Unity
         [ContextMenu("Start Control Server")]
         public void StartServer()
         {
+            if (!Application.isPlaying)
+            {
+                Debug.LogWarning("[RerunControl] Sidecar control server can only be started in Play Mode.");
+                return;
+            }
+
             if (_server != null && _server.IsRunning)
                 return;
 
@@ -131,6 +137,12 @@ namespace Unity.RerunSDK.Unity
         [ContextMenu("Open Authorized Control Panel")]
         public void OpenAuthorizedControlPanel()
         {
+            if (!Application.isPlaying)
+            {
+                Debug.LogWarning("[RerunControl] Sidecar control panel is only available in Play Mode.");
+                return;
+            }
+
             if (string.IsNullOrEmpty(AuthorizedControlUrl))
             {
                 Debug.LogWarning("[RerunControl] Start the control server before opening the authorized control panel.");

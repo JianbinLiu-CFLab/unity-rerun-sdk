@@ -489,6 +489,122 @@ public sealed class SecurityReviewHardeningTests
         Assert.True(sw.ElapsedMilliseconds < 700, $"Wall-clock deadline overran: {sw.ElapsedMilliseconds}ms");
     }
 
+    [Fact]
+    public async Task ViewerProbe_RealLoopbackSlowDripPeerRespectsSingleWallClockDeadline()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var stopCts = new CancellationTokenSource();
+
+        var serverTask = Task.Run(async () =>
+        {
+            try
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                using var stream = client.GetStream();
+                // Drip 1 byte every 80ms (9 bytes would take ~720ms without a shared wall-clock deadline).
+                var settingsFrame = new byte[] { 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 };
+                for (var i = 0; i < settingsFrame.Length && !stopCts.IsCancellationRequested; i++)
+                {
+                    await Task.Delay(80, stopCts.Token);
+                    await stream.WriteAsync(settingsFrame, i, 1, stopCts.Token);
+                    await stream.FlushAsync(stopCts.Token);
+                }
+            }
+            catch { }
+        });
+
+        var sw = Stopwatch.StartNew();
+        var ready = RerunGrpcViewerProbe.IsViewerListening($"http://127.0.0.1:{port}", timeoutMs: 220);
+        sw.Stop();
+
+        stopCts.Cancel();
+        listener.Stop();
+        await Task.WhenAny(serverTask, Task.Delay(TimeSpan.FromSeconds(2)));
+
+        Assert.False(ready);
+        Assert.True(sw.ElapsedMilliseconds < 550, $"Single-probe wall-clock deadline overran: {sw.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public async Task ViewerProbe_WaitForViewerReadyWithRealStallingTcpPeerRespectsTotalDeadline()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var stopCts = new CancellationTokenSource();
+        var heldClients = new List<TcpClient>();
+
+        var acceptTask = Task.Run(async () =>
+        {
+            while (!stopCts.IsCancellationRequested)
+            {
+                try
+                {
+                    var accepted = await listener.AcceptTcpClientAsync();
+                    lock (heldClients) heldClients.Add(accepted);
+                }
+                catch { break; }
+            }
+        });
+
+        var sw = Stopwatch.StartNew();
+        var ready = RerunGrpcViewerProbe.WaitForViewerReady(
+            probeTimeoutMs => RerunGrpcViewerProbe.IsViewerListening($"http://127.0.0.1:{port}", probeTimeoutMs),
+            totalTimeoutMs: 300,
+            maxProbeTimeoutMs: 500,
+            pollIntervalMs: 30);
+        sw.Stop();
+
+        stopCts.Cancel();
+        listener.Stop();
+        lock (heldClients)
+        {
+            foreach (var c in heldClients)
+            {
+                try { c.Dispose(); } catch { }
+            }
+        }
+        await Task.WhenAny(acceptTask, Task.Delay(TimeSpan.FromSeconds(2)));
+
+        Assert.False(ready);
+        Assert.True(sw.ElapsedMilliseconds < 900, $"Combined real-network startup wait overran: {sw.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public void LiveBackendInit_RunsCleanupOnceAndIsolatesCleanupExceptions()
+    {
+        // 1. LiveOnly returning null must invoke cleanup exactly once (not twice).
+        var liveOnlyCleanup = 0;
+        Assert.Throws<InvalidOperationException>(() =>
+            RerunLiveBackendInit.Initialize(
+                RerunOutputMode.LiveOnly,
+                createLiveBackend: () => null,
+                cleanupFailedLive: () => liveOnlyCleanup++,
+                logWarning: _ => { }));
+        Assert.Equal(1, liveOnlyCleanup);
+
+        // 2. FileAndLive when both createLiveBackend and cleanupFailedLive throw must still degrade cleanly to Rrd-only.
+        var fallbackCleanup = 0;
+        var warnings = new List<string>();
+        var result = RerunLiveBackendInit.Initialize(
+            RerunOutputMode.FileAndLive,
+            createLiveBackend: () => throw new InvalidOperationException("bad endpoint"),
+            cleanupFailedLive: () =>
+            {
+                fallbackCleanup++;
+                throw new IOException("cleanup error");
+            },
+            logWarning: warnings.Add);
+
+        Assert.Null(result.LiveBackend);
+        Assert.Equal(RerunLiveState.Failed, result.LiveState);
+        Assert.Equal(RerunPayloadTargets.Rrd, result.PayloadTargets);
+        Assert.Equal(1, fallbackCleanup);
+        Assert.Equal(2, warnings.Count);
+    }
+
     // ---- Helpers ----
 
     private static RerunControlServer CreateControlServer(Action onCommand, int requestTimeoutMs = 2000)
