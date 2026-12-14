@@ -896,5 +896,56 @@ namespace Unity.RerunSDK.Editor.Tests
                     System.IO.File.Delete(resolvedPath);
             }
         }
+
+        [Test]
+        public void HeadlessOutputSessionWritesLz4RrdAndReleasesFileHandle()
+        {
+            var rrdPath = System.IO.Path.Combine(
+                System.IO.Path.GetTempPath(),
+                $"unity2rerun-editmode-session-{System.Guid.NewGuid():N}.rrd");
+            var renamedPath = rrdPath + ".renamed";
+            try
+            {
+                using (var session = new RerunOutputSession(
+                           new RerunOutputSessionOptions
+                           {
+                               ApplicationId = "unity-editmode-session",
+                               RrdPath = rrdPath,
+                               RecordingCompression = RerunRecordingCompression.Lz4,
+                               ShutdownTimeoutMilliseconds = 5000,
+                           }))
+                {
+                    Assert.IsTrue(session.IsRunning);
+                    Assert.IsTrue(session.WriteScalar(
+                        "telemetry/editmode/scalar",
+                        12.5,
+                        RerunTimelineSnapshot.Create(1_700_000_000_000_000_001L, 1)));
+                    session.Stop();
+                    Assert.IsFalse(session.IsRunning);
+                    Assert.IsFalse(session.Diagnostics.IsFaulted);
+                    Assert.IsFalse(session.Diagnostics.StopTimedOut);
+                    Assert.AreEqual(1, session.Diagnostics.Written);
+                }
+
+                var bytes = System.IO.File.ReadAllBytes(rrdPath);
+                Assert.Greater(bytes.Length, 64);
+                Assert.AreEqual((byte)'R', bytes[0]);
+                Assert.AreEqual((byte)'R', bytes[1]);
+                Assert.AreEqual((byte)'F', bytes[2]);
+                Assert.AreEqual((byte)'2', bytes[3]);
+
+                System.IO.File.Move(rrdPath, renamedPath);
+                Assert.IsTrue(System.IO.File.Exists(renamedPath));
+                System.IO.File.Delete(renamedPath);
+                Assert.IsFalse(System.IO.File.Exists(renamedPath));
+            }
+            finally
+            {
+                if (System.IO.File.Exists(rrdPath))
+                    System.IO.File.Delete(rrdPath);
+                if (System.IO.File.Exists(renamedPath))
+                    System.IO.File.Delete(renamedPath);
+            }
+        }
     }
 }
