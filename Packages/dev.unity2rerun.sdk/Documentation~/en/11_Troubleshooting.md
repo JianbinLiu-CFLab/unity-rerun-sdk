@@ -4,6 +4,22 @@
 
 Use this page when Unity2Rerun output does not match the expected sample or validation result.
 
+## Inspector Preflight Warning Appears
+
+The custom Inspector checks common setup issues before Play Mode. Warnings are advisory unless the field value is clearly invalid.
+
+Common fixes:
+
+1. Use the reset button if Output Path points inside `Packages/dev.unity2rerun.sdk`.
+2. Add one `RerunManager`, or assign a specific Manager when the scene has more than one.
+3. Use `rerun+http://127.0.0.1:9876/proxy` for loopback or `rerun+https://host:port/proxy` for non-loopback live endpoints (plaintext remote endpoints are rejected unless Allow Insecure Remote Endpoint is enabled).
+4. If Live Expected Server Cert Sha256 is set, use a `rerun+https://` endpoint and a 64-character hex SHA-256 fingerprint.
+5. Clear Viewer Executable Path if it points to a missing file.
+6. Use Reset Live Defaults if timeouts, queue counts, or byte budgets are invalid.
+7. Keep Run In Background enabled for live Viewer or sidecar workflows.
+
+Preflight does not start recording, publish data, or change fields unless you click a repair button.
+
 ## `.rrd` File Missing Or Empty
 
 Check:
@@ -77,6 +93,8 @@ Check:
 
 Oversized dropped frames are logged to `logs/rerun/image`.
 
+If the Inspector warns about image dimensions, JPEG quality, or Max Encoded Bytes, fix those first before diagnosing Viewer layout.
+
 ## Pinhole And Image Alignment Looks Wrong
 
 Check:
@@ -98,6 +116,8 @@ Check:
 4. Entity paths match what you are viewing in Rerun.
 
 The laser scan outline is emitted at the scan entity path with `_outline` appended.
+
+If the Inspector warns that both scan outputs are disabled, enable Publish Points or Publish Line Strip. If it warns about every-frame publishing, lower Publish Rate Hz before using larger point clouds or scans.
 
 ## Generated `[RerunLog]` Data Is Missing
 
@@ -132,4 +152,3 @@ Check:
 5. FileOnly `.rrd` recording works before diagnosing live output.
 
 Use the IL2CPP build guide for the complete build workflow.
-

@@ -23,13 +23,15 @@ During Play Mode, `RerunManager` exposes a read-only Transport Health section in
 - `Supported`
 - `Running`
 - `Queue Depth`
+- `Queued Bytes`
 - `Dropped`
+- `Write Timeouts`
 - `Reconnects`
 - `Sent StoreInfo`
 - `Sent Data`
 - `Last Error`
 
-`RerunManager.GetTransportStatsSnapshot()` exposes all of these counters plus `QueuedBytes` and `WriteTimeoutCount` (separate from pre-admission `DroppedCount` because timed-out writes have uncertain server delivery). Custom Inspector layout wiring for the additional security/budget fields and `QueuedBytes`/`WriteTimeoutCount` counters is tracked separately from this hardening pass. These counters are diagnostic only; they do not change the file-first behavior of `FileAndLive`.
+The same data is available from `RerunManager.GetTransportStatsSnapshot()` (`WriteTimeoutCount` is tracked separately from pre-admission `DroppedCount` because timed-out writes have uncertain server delivery). These counters are diagnostic only; they do not change the file-first behavior of `FileAndLive`.
 
 ## Live Transport Security & Backpressure
 

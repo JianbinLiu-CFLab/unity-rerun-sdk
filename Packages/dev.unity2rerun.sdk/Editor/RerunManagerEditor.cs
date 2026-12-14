@@ -36,6 +36,7 @@ namespace Unity.RerunSDK.Editor
             serializedObject.Update();
 
             DrawStatusSummary(mgr);
+            DrawPreflight(mgr);
             DrawRecordingSection();
             DrawRrdOutputSection();
             DrawLiveViewerSection();
@@ -45,6 +46,13 @@ namespace Unity.RerunSDK.Editor
                 DrawRuntimeHealth(mgr);
 
             serializedObject.ApplyModifiedProperties();
+        }
+
+        private void DrawPreflight(RerunManager mgr)
+        {
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Preflight", EditorStyles.boldLabel);
+            RerunInspectorGui.DrawManagerPreflight(serializedObject, mgr);
         }
 
         private void DrawStatusSummary(RerunManager mgr)
@@ -86,9 +94,18 @@ namespace Unity.RerunSDK.Editor
             DrawProperty("_liveEndpoint");
             DrawProperty("_autoLaunchViewer");
             DrawExecutablePathPicker();
+            DrawProperty("_allowAttachToExistingViewer");
+            DrawProperty("_allowInsecureRemoteEndpoint");
+            DrawProperty("_liveExpectedServerCertSha256");
+            EditorGUILayout.HelpBox(
+                "Bearer auth tokens are runtime-only (RerunManager.SetLiveAuthToken or UNITY2RERUN_LIVE_AUTH_TOKEN) and are never serialized in scene assets.",
+                MessageType.None);
             DrawProperty("_connectTimeoutMs");
             DrawProperty("_reconnectDelayMs");
+            DrawProperty("_liveWriteTimeoutMs");
             DrawProperty("_maxLiveQueueMessages");
+            DrawProperty("_maxLiveQueueBytes");
+            DrawProperty("_maxLiveSingleMessageBytes");
         }
 
         private void DrawAdvancedSection()
@@ -107,7 +124,9 @@ namespace Unity.RerunSDK.Editor
             EditorGUILayout.LabelField("Supported", stats.Supported ? "Yes" : "No");
             EditorGUILayout.LabelField("Running", stats.IsRunning ? "Yes" : "No");
             EditorGUILayout.LabelField("Queue Depth", stats.QueueDepth.ToString());
+            EditorGUILayout.LabelField("Queued Bytes", FormatByteCount(stats.QueuedBytes));
             EditorGUILayout.LabelField("Dropped", stats.DroppedCount.ToString());
+            EditorGUILayout.LabelField("Write Timeouts", stats.WriteTimeoutCount.ToString());
             EditorGUILayout.LabelField("Reconnects", stats.ReconnectCount.ToString());
             EditorGUILayout.LabelField("Sent StoreInfo", stats.SentStoreInfoCount.ToString());
             EditorGUILayout.LabelField("Sent Data", stats.SentDataCount.ToString());
@@ -124,6 +143,11 @@ namespace Unity.RerunSDK.Editor
             {
                 EditorGUILayout.LabelField("Control URL", string.IsNullOrEmpty(bridge.ControlUrl) ? "-" : bridge.ControlUrl);
                 EditorGUILayout.LabelField("Command Count", bridge.CommandCount.ToString());
+                if (!string.IsNullOrEmpty(bridge.AuthorizedControlUrl) &&
+                    GUILayout.Button("Open Authorized Control Panel"))
+                {
+                    bridge.OpenAuthorizedControlPanel();
+                }
             }
 
             EditorGUILayout.Space();
@@ -236,6 +260,15 @@ namespace Unity.RerunSDK.Editor
                 return path;
 
             return path + Path.DirectorySeparatorChar;
+        }
+
+        internal static string FormatByteCount(long bytes)
+        {
+            if (bytes < 1024L)
+                return FormattableString.Invariant($"{bytes} B");
+            if (bytes < 1024L * 1024L)
+                return FormattableString.Invariant($"{bytes / 1024.0:0.#} KiB ({bytes} B)");
+            return FormattableString.Invariant($"{bytes / (1024.0 * 1024.0):0.##} MiB ({bytes} B)");
         }
 
         private static RerunInteractiveControlBridge FindControlBridge()
