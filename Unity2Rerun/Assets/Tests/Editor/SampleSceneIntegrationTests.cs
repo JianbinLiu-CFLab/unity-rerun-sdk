@@ -17,10 +17,14 @@ namespace Unity2Rerun.Host.Editor.Tests
     public class SampleSceneIntegrationTests
     {
         private SceneSetup[] _savedSceneSetup;
+        private bool _capturedSceneSetup;
 
         [OneTimeSetUp]
         public void OneTimeSetUp()
         {
+            _savedSceneSetup = null;
+            _capturedSceneSetup = false;
+
             if (!Application.isBatchMode)
             {
                 for (var i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
@@ -35,14 +39,22 @@ namespace Unity2Rerun.Host.Editor.Tests
             }
 
             _savedSceneSetup = EditorSceneManager.GetSceneManagerSetup();
+            _capturedSceneSetup = true;
         }
 
         [OneTimeTearDown]
         public void OneTimeTearDown()
         {
-            if (_savedSceneSetup != null && _savedSceneSetup.Any(s => !string.IsNullOrEmpty(s.path)))
+            if (!_capturedSceneSetup)
+                return;
+
+            var saved = _savedSceneSetup;
+            _savedSceneSetup = null;
+            _capturedSceneSetup = false;
+
+            if (saved != null && saved.Any(s => !string.IsNullOrEmpty(s.path)))
             {
-                EditorSceneManager.RestoreSceneManagerSetup(_savedSceneSetup);
+                EditorSceneManager.RestoreSceneManagerSetup(saved);
             }
             else
             {

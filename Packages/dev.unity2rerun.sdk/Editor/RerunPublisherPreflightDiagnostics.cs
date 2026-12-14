@@ -102,15 +102,20 @@ namespace Unity.RerunSDK.Editor
                     path,
                     propName => serializedObject.FindProperty(propName)?.objectReferenceValue,
                     propName => serializedObject.FindProperty(propName)?.intValue ?? 0,
-                    out var usesExplicitPath);
+                    out var source);
+
+                var message = source switch
+                {
+                    RerunEntityPathResolutionSource.Explicit => $"Entity Path: {resolved}",
+                    RerunEntityPathResolutionSource.DefaultOnEnable => $"Entity Path: {resolved} (assigned by OnEnable when left empty).",
+                    _ => $"Entity Path: {resolved} (derived from resolved target hierarchy).",
+                };
 
                 diagnostics.Add(new RerunInspectorDiagnostic(
                     RerunInspectorDiagnosticSeverity.Info,
-                    usesExplicitPath
-                        ? $"Entity Path: {resolved}"
-                        : $"Entity Path: {resolved} (derived from resolved target hierarchy)."));
+                    message));
 
-                if (!usesExplicitPath)
+                if (source != RerunEntityPathResolutionSource.Explicit)
                     return;
 
                 if (string.IsNullOrWhiteSpace(resolved))

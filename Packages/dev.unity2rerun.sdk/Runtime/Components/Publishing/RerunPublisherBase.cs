@@ -10,6 +10,13 @@ using UnityEngine;
 
 namespace Unity.RerunSDK.Unity
 {
+    internal enum RerunEntityPathResolutionSource
+    {
+        Explicit,
+        DefaultOnEnable,
+        DerivedFromTargetHierarchy,
+    }
+
     /// <summary>
     /// Provides Rerun Publisher Base support for Unity2Rerun.
     /// </summary>
@@ -133,6 +140,8 @@ namespace Unity.RerunSDK.Unity
 #endif
         }
 
+        internal virtual string DefaultEntityPathOnEnable => null;
+
         internal string ResolveEntityPath()
         {
             if (!string.IsNullOrEmpty(_entityPath))
@@ -145,17 +154,24 @@ namespace Unity.RerunSDK.Unity
             string explicitEntityPath,
             Func<string, UnityEngine.Object> objectRefReader,
             Func<string, int> enumIntReader,
-            out bool usesExplicitPath)
+            out RerunEntityPathResolutionSource source)
         {
             if (!string.IsNullOrEmpty(explicitEntityPath))
             {
-                usesExplicitPath = true;
+                source = RerunEntityPathResolutionSource.Explicit;
                 return explicitEntityPath;
             }
 
-            usesExplicitPath = false;
+            if ((!Application.isPlaying || !isActiveAndEnabled)
+                && !string.IsNullOrEmpty(DefaultEntityPathOnEnable))
+            {
+                source = RerunEntityPathResolutionSource.DefaultOnEnable;
+                return DefaultEntityPathOnEnable;
+            }
+
+            source = RerunEntityPathResolutionSource.DerivedFromTargetHierarchy;
             var targetGo = ResolveDefaultEntityPathGameObjectForInspector(objectRefReader, enumIntReader);
-            return RerunEntityPath.FromGameObject(targetGo != null ? targetGo : gameObject).Value;
+            return RerunEntityPath.FromGameObject(targetGo).Value;
         }
 
         protected virtual GameObject ResolveDefaultEntityPathGameObject()

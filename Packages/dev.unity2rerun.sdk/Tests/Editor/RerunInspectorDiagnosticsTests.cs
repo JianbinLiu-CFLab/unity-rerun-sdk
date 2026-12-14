@@ -18,36 +18,85 @@ namespace Unity.RerunSDK.Editor.Tests
     public class RerunInspectorDiagnosticsTests
     {
         private SceneSetup[] _savedSceneSetup;
+        private bool _capturedSceneSetup;
 
         [OneTimeSetUp]
         public void OneTimeSetUp()
         {
-            if (!Application.isBatchMode)
+            _savedSceneSetup = null;
+            _capturedSceneSetup = false;
+
+            if (!TryBeginSceneIsolation(
+                Application.isBatchMode,
+                HasDirtyOrUnsavedOpenScene(),
+                EditorSceneManager.GetSceneManagerSetup,
+                out _savedSceneSetup))
             {
-                for (var i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
-                {
-                    var openScene = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
-                    if (openScene.isDirty || (string.IsNullOrEmpty(openScene.path) && openScene.rootCount > 0))
-                    {
-                        Assert.Inconclusive(
-                            "Save or close dirty/unsaved scenes before running RerunInspectorDiagnosticsTests to avoid discarding unsaved work.");
-                    }
-                }
+                Assert.Inconclusive(
+                    "Save or close dirty/unsaved scenes before running RerunInspectorDiagnosticsTests to avoid discarding unsaved work.");
             }
 
-            _savedSceneSetup = EditorSceneManager.GetSceneManagerSetup();
+            _capturedSceneSetup = true;
         }
 
         [OneTimeTearDown]
         public void OneTimeTearDown()
         {
-            if (_savedSceneSetup != null && _savedSceneSetup.Any(s => !string.IsNullOrEmpty(s.path)))
+            EndSceneIsolation(
+                ref _capturedSceneSetup,
+                ref _savedSceneSetup,
+                EditorSceneManager.RestoreSceneManagerSetup,
+                () => EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single));
+        }
+
+        private static bool HasDirtyOrUnsavedOpenScene()
+        {
+            for (var i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
             {
-                EditorSceneManager.RestoreSceneManagerSetup(_savedSceneSetup);
+                var openScene = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
+                if (openScene.isDirty || (string.IsNullOrEmpty(openScene.path) && openScene.rootCount > 0))
+                    return true;
+            }
+
+            return false;
+        }
+
+        internal static bool TryBeginSceneIsolation(
+            bool isBatchMode,
+            bool hasDirtyOrUnsavedScene,
+            System.Func<SceneSetup[]> captureSetup,
+            out SceneSetup[] savedSceneSetup)
+        {
+            if (!isBatchMode && hasDirtyOrUnsavedScene)
+            {
+                savedSceneSetup = null;
+                return false;
+            }
+
+            savedSceneSetup = captureSetup();
+            return true;
+        }
+
+        internal static void EndSceneIsolation(
+            ref bool capturedSceneSetup,
+            ref SceneSetup[] savedSceneSetup,
+            System.Action<SceneSetup[]> restoreSetup,
+            System.Action createEmptyScene)
+        {
+            if (!capturedSceneSetup)
+                return;
+
+            var saved = savedSceneSetup;
+            savedSceneSetup = null;
+            capturedSceneSetup = false;
+
+            if (saved != null && saved.Any(s => !string.IsNullOrEmpty(s.path)))
+            {
+                restoreSetup(saved);
             }
             else
             {
-                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                createEmptyScene();
             }
         }
 
@@ -312,24 +361,159 @@ namespace Unity.RerunSDK.Editor.Tests
             Assert.That(explicitCamImgDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
                 d => d.Message.Contains(expectedExplicitCamImgPath)));
 
-            // 4. PinholeCamera publisher: explicit Camera vs Camera.main fallback (when _entityPath is empty).
+            // 4. PinholeCamera, PointCloud, and LaserScan assign default entity paths in OnEnable when left empty.
             var pinholePub = new GameObject("PinholeHost").AddComponent<RerunPinholeCameraPublisher>();
             var pinholeSo = new SerializedObject(pinholePub);
             pinholeSo.FindProperty("_entityPath").stringValue = string.Empty;
-            pinholeSo.ApplyModifiedPropertiesWithoutUndo();
-            var expectedMainPinholePath = pinholePub.ResolveEntityPath();
-            Assert.AreEqual("world/MainSceneCam", expectedMainPinholePath);
-            var mainPinholeDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(pinholeSo, pinholePub).ToList();
-            Assert.That(mainPinholeDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
-                d => d.Message.Contains(expectedMainPinholePath)));
-
             pinholeSo.FindProperty("_camera").objectReferenceValue = explicitCam;
             pinholeSo.ApplyModifiedPropertiesWithoutUndo();
-            var expectedExplicitPinholePath = pinholePub.ResolveEntityPath();
-            Assert.AreEqual("world/StereoLeftCam", expectedExplicitPinholePath);
-            var explicitPinholeDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(pinholeSo, pinholePub).ToList();
-            Assert.That(explicitPinholeDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
-                d => d.Message.Contains(expectedExplicitPinholePath)));
+            var pinholePreEnableDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(pinholeSo, pinholePub).ToList();
+            Assert.That(pinholePreEnableDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info && d.Message.Contains("Entity Path: world/camera") && d.Message.Contains("OnEnable")));
+            InvokeOnEnable(pinholePub);
+            Assert.AreEqual("world/camera", pinholePub.ResolveEntityPath());
+        }
+
+        [Test]
+        public void OnEnableDefaultEntityPathPreviewMatchesRuntimeAcrossAllThreeDefaultingPublishers()
+        {
+            new GameObject("Rerun").AddComponent<RerunManager>();
+
+            var pinhole = new GameObject("PinholeNode").AddComponent<RerunPinholeCameraPublisher>();
+            var cloud = new GameObject("PointCloudNode").AddComponent<RerunPointCloudPublisher>();
+            var scan = new GameObject("LaserScanNode").AddComponent<RerunLaserScanPublisher>();
+
+            AssertOnEnableDefaultPreviewParity(pinhole, "world/camera", "sensors/custom_camera");
+            AssertOnEnableDefaultPreviewParity(cloud, "world/point_cloud", "sensors/custom_cloud");
+            AssertOnEnableDefaultPreviewParity(scan, "world/laser_scan", "sensors/custom_scan");
+        }
+
+        private static void AssertOnEnableDefaultPreviewParity(
+            RerunPublisherBase publisher,
+            string expectedDefaultPath,
+            string customExplicitPath)
+        {
+            var so = new SerializedObject(publisher);
+            so.FindProperty("_entityPath").stringValue = string.Empty;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            var beforeEnableDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(so, publisher).ToList();
+            Assert.That(beforeEnableDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info
+                    && d.Message.Contains($"Entity Path: {expectedDefaultPath}")
+                    && d.Message.Contains("OnEnable")),
+                $"Expected EditMode preflight preview for {publisher.GetType().Name} to report '{expectedDefaultPath}'.");
+
+            InvokeOnEnable(publisher);
+            Assert.AreEqual(expectedDefaultPath, publisher.ResolveEntityPath(),
+                $"Runtime path after OnEnable must match EditMode preview for {publisher.GetType().Name}.");
+
+            so.Update();
+            so.FindProperty("_entityPath").stringValue = customExplicitPath;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            var explicitDiags = RerunInspectorDiagnostics.CollectPublisherDiagnostics(so, publisher).ToList();
+            Assert.That(explicitDiags, Has.Some.Matches<RerunInspectorDiagnostic>(
+                d => d.Severity == RerunInspectorDiagnosticSeverity.Info
+                    && d.Message == $"Entity Path: {customExplicitPath}"));
+            InvokeOnEnable(publisher);
+            Assert.AreEqual(customExplicitPath, publisher.ResolveEntityPath());
+        }
+
+        private static void InvokeOnEnable(RerunPublisherBase publisher)
+        {
+            var onEnable = typeof(RerunPublisherBase).GetMethod(
+                "OnEnable",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.IsNotNull(onEnable, "Expected protected virtual OnEnable on RerunPublisherBase.");
+            onEnable.Invoke(publisher, null);
+        }
+
+        [Test]
+        public void DirtySceneGuardAbortsWithoutMutatingSceneOnTearDown()
+        {
+            // Interactive Editor with dirty/unsaved scene: setup aborts and teardown performs zero scene mutations.
+            var captureCalls = 0;
+            var restoreCalls = 0;
+            var newSceneCalls = 0;
+            var captured = false;
+            SceneSetup[] saved = null;
+
+            var allowed = TryBeginSceneIsolation(
+                isBatchMode: false,
+                hasDirtyOrUnsavedScene: true,
+                captureSetup: () =>
+                {
+                    captureCalls++;
+                    return new[] { new SceneSetup { path = "Assets/Scenes/SampleScene.unity" } };
+                },
+                out saved);
+            captured = allowed;
+
+            Assert.IsFalse(allowed);
+            Assert.IsNull(saved);
+            Assert.AreEqual(0, captureCalls);
+
+            // Simulate NUnit always running OneTimeTearDown at the same fixture level after Assert.Inconclusive.
+            EndSceneIsolation(
+                ref captured,
+                ref saved,
+                _ => restoreCalls++,
+                () => newSceneCalls++);
+
+            Assert.AreEqual(0, restoreCalls);
+            Assert.AreEqual(0, newSceneCalls);
+
+            // Interactive Editor with clean saved scene: setup captures and teardown restores once.
+            allowed = TryBeginSceneIsolation(
+                isBatchMode: false,
+                hasDirtyOrUnsavedScene: false,
+                captureSetup: () =>
+                {
+                    captureCalls++;
+                    return new[] { new SceneSetup { path = "Assets/Scenes/SampleScene.unity" } };
+                },
+                out saved);
+            captured = allowed;
+
+            Assert.IsTrue(allowed);
+            Assert.AreEqual(1, captureCalls);
+
+            EndSceneIsolation(
+                ref captured,
+                ref saved,
+                _ => restoreCalls++,
+                () => newSceneCalls++);
+            EndSceneIsolation(
+                ref captured,
+                ref saved,
+                _ => restoreCalls++,
+                () => newSceneCalls++);
+
+            Assert.AreEqual(1, restoreCalls);
+            Assert.AreEqual(0, newSceneCalls);
+
+            // Batch mode with dirty scene and no saved path: setup proceeds and teardown creates empty scene once.
+            allowed = TryBeginSceneIsolation(
+                isBatchMode: true,
+                hasDirtyOrUnsavedScene: true,
+                captureSetup: () =>
+                {
+                    captureCalls++;
+                    return new SceneSetup[0];
+                },
+                out saved);
+            captured = allowed;
+
+            Assert.IsTrue(allowed);
+            EndSceneIsolation(
+                ref captured,
+                ref saved,
+                _ => restoreCalls++,
+                () => newSceneCalls++);
+
+            Assert.AreEqual(1, restoreCalls);
+            Assert.AreEqual(1, newSceneCalls);
         }
 
         [Test]

@@ -19,6 +19,8 @@ namespace Unity.RerunSDK.Unity.Publishers
         /// <summary>Default entity path used for transform-derived point clouds.</summary>
         private const string DefaultPointCloudEntityPath = "world/point_cloud";
 
+        internal override string DefaultEntityPathOnEnable => DefaultPointCloudEntityPath;
+
         [SerializeField, Tooltip("Transforms to publish as point positions.")]
         private Transform[] _sources;
 

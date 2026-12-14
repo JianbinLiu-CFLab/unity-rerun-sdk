@@ -20,6 +20,8 @@ namespace Unity.RerunSDK.Unity.Publishers
         /// <summary>Default entity path for static pinhole camera calibration data.</summary>
         private const string DefaultCameraEntityPath = "world/camera";
 
+        internal override string DefaultEntityPathOnEnable => DefaultCameraEntityPath;
+
         [SerializeField, Tooltip("Camera to describe. Leave empty to use Camera.main.")]
         private Camera _camera;
 

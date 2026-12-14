@@ -20,6 +20,8 @@ namespace Unity.RerunSDK.Unity.Publishers
         /// <summary>Default entity path for synthetic laser scan demo data.</summary>
         private const string DefaultLaserScanEntityPath = "world/laser_scan";
 
+        internal override string DefaultEntityPathOnEnable => DefaultLaserScanEntityPath;
+
         [SerializeField, Tooltip("Number of scan beams for the synthetic demo scan.")]
         private int _beamCount = 181;
 
