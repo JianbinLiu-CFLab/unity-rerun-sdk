@@ -54,6 +54,11 @@ namespace Unity.RerunSDK.Transport.Grpc
         private readonly int _connectTimeoutMs;
         private readonly int _reconnectDelayMs;
         private readonly int _writeTimeoutMs;
+        private readonly int _maxQueueMessages;
+        private readonly bool _reconnect;
+        private long _acceptedCount;
+        private long _unsentCount;
+        private bool _terminated;
         private readonly long _maxQueueBytes;
         private readonly long _maxSingleMessageBytes;
         private readonly string? _authToken;
@@ -103,10 +108,13 @@ namespace Unity.RerunSDK.Transport.Grpc
             int writeTimeoutMs = DefaultWriteTimeoutMs,
             string? authToken = null,
             string? expectedServerCertSha256 = null,
-            bool allowInsecureRemote = false)
+            bool allowInsecureRemote = false,
+            bool reconnect = true)
         {
             endpoint.ValidateTransportSecurity(allowInsecureRemote);
 
+            _maxQueueMessages = Math.Max(1, maxQueueMessages);
+            _reconnect = reconnect;
             _endpoint = endpoint;
             _connectTimeoutMs = Math.Max(50, connectTimeoutMs);
             _reconnectDelayMs = Math.Max(50, reconnectDelayMs);
@@ -137,7 +145,7 @@ namespace Unity.RerunSDK.Transport.Grpc
 
             lock (_queueGate)
             {
-                if (_disposed)
+                if (_disposed || _stopRequested || _terminated || _queuedDataCount >= _maxQueueMessages)
                     return false;
                 if (estimatedBytes > _maxSingleMessageBytes)
                     return false;
@@ -159,18 +167,25 @@ namespace Unity.RerunSDK.Transport.Grpc
         }
 
         /// Fire-and-forget write. Drops on full count/byte queue or oversized message; never blocks the caller.
-        public void Write(EncodedRerunMessage message)
+        public void Write(EncodedRerunMessage message) => TryWrite(message);
+
+        internal long UnsentCount => Interlocked.Read(ref _unsentCount);
+        internal long AcceptedCount => Interlocked.Read(ref _acceptedCount);
+
+        internal void RejectData() => Interlocked.Increment(ref _droppedCount);
+
+        internal bool TryWrite(EncodedRerunMessage message)
         {
-            if (_disposed) return;
-
             var liveMessage = message.WithoutRrdPayload();
-            var messageBytes = liveMessage.EstimatedRetainedBytes;
-
+            var bytes = liveMessage.EstimatedRetainedBytes;
             lock (_queueGate)
             {
-                if (_disposed) return;
-
-                // Cache StoreInfo for reconnect replay (without retaining RRD copy).
+                if (_disposed || _stopRequested || _terminated)
+                {
+                    if (!liveMessage.IsStoreInfo)
+                        RejectData();
+                    return false;
+                }
                 if (liveMessage.IsStoreInfo)
                 {
                     _lastStoreInfo = liveMessage;
@@ -180,25 +195,36 @@ namespace Unity.RerunSDK.Transport.Grpc
                     _hasPendingStoreInfo = true;
                     if (shouldSignal)
                         _messageSignal.Release();
-                    return;
+                    return true;
                 }
 
-                if (messageBytes > _maxSingleMessageBytes
-                    || messageBytes > _maxQueueBytes - _queuedDataBytes)
+                if (bytes > _maxSingleMessageBytes || bytes > _maxQueueBytes - _queuedDataBytes
+                    || !_sendQueue.Writer.TryWrite(liveMessage))
                 {
-                    Interlocked.Increment(ref _droppedCount);
-                    return;
+                    RejectData();
+                    return false;
                 }
 
-                if (!_sendQueue.Writer.TryWrite(liveMessage))
-                {
-                    Interlocked.Increment(ref _droppedCount);
-                    return;
-                }
-
+                Interlocked.Increment(ref _acceptedCount);
                 Interlocked.Increment(ref _queuedDataCount);
-                Interlocked.Add(ref _queuedDataBytes, messageBytes);
+                Interlocked.Add(ref _queuedDataBytes, bytes);
                 _messageSignal.Release();
+                return true;
+            }
+        }
+
+        private void DiscardPending()
+        {
+            lock (_queueGate)
+            {
+                _terminated = true;
+                _hasPendingStoreInfo = false;
+                _lastStoreInfo = _pendingStoreInfo = default;
+                _hasStoreInfo = false;
+                while (_sendQueue.Reader.TryRead(out _))
+                    RejectData();
+                Interlocked.Exchange(ref _queuedDataCount, 0);
+                Interlocked.Exchange(ref _queuedDataBytes, 0);
             }
         }
 
@@ -267,6 +293,8 @@ namespace Unity.RerunSDK.Transport.Grpc
                             break;
                         }
 
+                        if (!_reconnect)
+                            break;
                         Interlocked.Increment(ref _reconnectCount);
                         SetLiveState(RerunLiveState.Reconnecting);
 
@@ -276,6 +304,8 @@ namespace Unity.RerunSDK.Transport.Grpc
                         LogWarning($"[RerunGrpcClient] Stream ended: {ex.GetType().Name}: {ex.Message}{extra}, reconnecting in {_reconnectDelayMs}ms");
                     }
 
+                    if (!_reconnect || _stopRequested)
+                        break;
                     try { await Task.Delay(_reconnectDelayMs, ct); }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 }
@@ -283,8 +313,8 @@ namespace Unity.RerunSDK.Transport.Grpc
             finally
             {
                 Volatile.Write(ref _isRunning, 0);
-                if (_stopRequested || _disposed)
-                    SetLiveState(RerunLiveState.Disconnected);
+                DiscardPending();
+                SetLiveState(_stopRequested || _disposed ? RerunLiveState.Disconnected : RerunLiveState.Failed);
             }
         }
 
@@ -337,8 +367,9 @@ namespace Unity.RerunSDK.Transport.Grpc
                         Interlocked.Increment(ref _writeTimeoutCount);
                         RecordLastError(new TimeoutException($"StoreInfo replay timed out after {_connectTimeoutMs}ms."));
                         LogWarning("[RerunGrpcClient] StoreInfo replay timed out");
-                        Interlocked.Increment(ref _reconnectCount);
-                        SetLiveState(RerunLiveState.Reconnecting);
+                        if (_reconnect)
+                            Interlocked.Increment(ref _reconnectCount);
+                        SetLiveState(_reconnect ? RerunLiveState.Reconnecting : RerunLiveState.Failed);
                         return;
                     }
                     LogSent(storeInfo);
@@ -351,13 +382,25 @@ namespace Unity.RerunSDK.Transport.Grpc
 
                     while (TryTakeNextMessage(out var msg))
                     {
-                        if (!await WriteWithDeadlineAsync(streamAdapter, msg, _writeTimeoutMs, streamCts, ct).ConfigureAwait(false))
+                        bool sent;
+                        try
                         {
+                            sent = await WriteWithDeadlineAsync(streamAdapter, msg, _writeTimeoutMs, streamCts, ct)
+                                .ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            if (!msg.IsStoreInfo) Interlocked.Increment(ref _unsentCount);
+                            throw;
+                        }
+                        if (!sent)
+                        {
+                            if (!msg.IsStoreInfo) Interlocked.Increment(ref _unsentCount);
                             Interlocked.Increment(ref _writeTimeoutCount);
                             RecordLastError(new TimeoutException($"Live gRPC write timed out after {_writeTimeoutMs}ms."));
-                            LogWarning($"[RerunGrpcClient] Live write timed out after {_writeTimeoutMs}ms; reconnecting.");
-                            Interlocked.Increment(ref _reconnectCount);
-                            SetLiveState(RerunLiveState.Reconnecting);
+                            if (_reconnect)
+                                Interlocked.Increment(ref _reconnectCount);
+                            SetLiveState(_reconnect ? RerunLiveState.Reconnecting : RerunLiveState.Failed);
                             return;
                         }
                         LogSent(msg);
@@ -641,28 +684,51 @@ namespace Unity.RerunSDK.Transport.Grpc
         /// <summary>
         /// Stops the component or service and releases owned runtime resources.
         /// </summary>
-        public void Dispose()
+        public void Dispose() => Stop(3000);
+
+        internal void RequestStop()
         {
-            if (_disposed) return;
-            _disposed = true;
-            _stopRequested = true;
-
-            LogInfo("[RerunGrpcClient] Stopping live stream loop");
-            _sendQueue.Writer.TryComplete();
-            _messageSignal.Release();
-
-            try
+            lock (_queueGate)
             {
-                if (_backgroundTask != null && !_backgroundTask.Wait(TimeSpan.FromSeconds(3)))
-                {
-                    LogWarning("[RerunGrpcClient] Live stream did not stop within 3s; cancelling");
-                    _shutdownCts.Cancel();
-                    _backgroundTask.Wait(TimeSpan.FromSeconds(1));
-                }
+                if (_stopRequested) return;
+                _stopRequested = true;
+                _sendQueue.Writer.TryComplete();
+                _messageSignal.Release();
             }
-            catch { /* swallow shutdown race */ }
+        }
 
-            _channel?.Dispose();
+        internal bool Stop(int timeoutMs)
+        {
+            RequestStop();
+            lock (_queueGate)
+            {
+                if (_disposed) return _backgroundTask?.IsCompleted != false;
+                _disposed = true;
+            }
+
+            var task = _backgroundTask;
+            if (task == null || task.IsCompleted || task.Wait(Math.Max(0, timeoutMs)))
+            {
+                DiscardPending();
+                ReleaseSignals();
+                return true;
+            }
+
+            DiscardPending();
+            _ = Task.Run(async () =>
+            {
+                try { _shutdownCts.Cancel(); }
+                finally
+                {
+                    try { await task.ConfigureAwait(false); }
+                    finally { ReleaseSignals(); }
+                }
+            });
+            return false;
+        }
+
+        private void ReleaseSignals()
+        {
             _shutdownCts.Dispose();
             _messageSignal.Dispose();
         }
