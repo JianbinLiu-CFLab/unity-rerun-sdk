@@ -12,7 +12,7 @@ namespace Unity.RerunSDK.Encoding
     /// <summary>
     /// Provides Rerun Laser Scan Projection support for Unity2Rerun.
     /// </summary>
-    internal static class RerunLaserScanProjection
+    public static class RerunLaserScanProjection
     {
         /// <summary>
         /// Handles the ProjectToXz workflow for this component.

@@ -165,9 +165,18 @@ namespace Unity.RerunSDK.Core
             float qz,
             float qw,
             RerunTimelineSnapshot snapshot)
+            => WriteTransform3D(entityPath, tx, ty, tz, qx, qy, qz, qw, snapshot, null);
+
+        public bool WriteTransform3D(
+            string entityPath,
+            float tx, float ty, float tz,
+            float qx, float qy, float qz, float qw,
+            RerunTimelineSnapshot snapshot, string parentFrame)
         {
             if (string.IsNullOrWhiteSpace(entityPath) || snapshot == null)
                 return Reject("Entity path and timeline snapshot are required.");
+            if (parentFrame != null && string.IsNullOrWhiteSpace(parentFrame))
+                return Reject("An explicit parent frame cannot be empty.");
             return Enqueue(
                 () => _encoder.EncodeTransform3DMessage(
                     _recordingId,
@@ -180,8 +189,9 @@ namespace Unity.RerunSDK.Core
                     qy,
                     qz,
                     qw,
-                    snapshot.Clone().ToEntries()),
-                1024);
+                    snapshot.Clone().ToEntries(),
+                    parentFrame),
+                Math.Max(1024L, (parentFrame?.Length ?? 0) * 3L));
         }
 
         public bool WriteEncodedImage(
@@ -240,6 +250,53 @@ namespace Unity.RerunSDK.Core
                         snapshot.Clone().ToEntries());
                 },
                 Math.Max(1024L, (long)points.Count * 32L));
+        }
+
+        private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        public bool WritePinhole(string entityPath, RerunPinhole pinhole, RerunTimelineSnapshot snapshot)
+        {
+            if (string.IsNullOrWhiteSpace(entityPath) || snapshot == null
+                || pinhole.Width <= 0 || pinhole.Height <= 0
+                || pinhole.Fx <= 0 || !IsFinite(pinhole.Fx)
+                || pinhole.Fy <= 0 || !IsFinite(pinhole.Fy)
+                || !IsFinite(pinhole.Cx) || !IsFinite(pinhole.Cy)
+                || !IsFinite(pinhole.LineWidth) || !IsFinite(pinhole.ImagePlaneDistance))
+                return Reject("A path, timeline and valid camera intrinsics are required.");
+            return Enqueue(() => _encoder.EncodePinholeMessage(
+                _recordingId, _options.ApplicationId, entityPath, pinhole, snapshot.Clone().ToEntries()), 1024);
+        }
+
+        public bool WriteBoxes3D(
+            string entityPath, IReadOnlyList<RerunBox3D> boxes, RerunTimelineSnapshot snapshot)
+        {
+            if (string.IsNullOrWhiteSpace(entityPath) || boxes == null || boxes.Count == 0 || snapshot == null)
+                return Reject("A path, boxes and timeline are required.");
+            return Enqueue(() => _encoder.EncodeBoxes3DMessage(
+                _recordingId, _options.ApplicationId, entityPath, boxes, snapshot.Clone().ToEntries()),
+                Math.Max(1024L, boxes.Count * 48L));
+        }
+
+        public bool WriteLineStrips3D(
+            string entityPath, IReadOnlyList<RerunLineStrip3D> strips, RerunTimelineSnapshot snapshot)
+        {
+            if (string.IsNullOrWhiteSpace(entityPath) || strips == null || strips.Count == 0 || snapshot == null)
+                return Reject("A path, line strips and timeline are required.");
+            var estimate = strips.Count * 32L;
+            if (!CanEnqueue(Math.Max(1024L, estimate)))
+                return false;
+            for (var i = 0; i < strips.Count; i++)
+            {
+                var count = strips[i].Points?.Count ?? 0;
+                if (count < 2)
+                    return Reject("Each line strip needs at least two vertices.");
+                estimate += (count - 2L) * 12L;
+                if (estimate > _options.MaximumQueueBytes)
+                    return Reject("Line strips exceed the output queue capacity.");
+            }
+            return Enqueue(() => _encoder.EncodeLineStrips3DMessage(
+                _recordingId, _options.ApplicationId, entityPath, strips, snapshot.Clone().ToEntries()),
+                Math.Max(1024L, estimate));
         }
 
         public void Flush()
@@ -306,7 +363,7 @@ namespace Unity.RerunSDK.Core
             Stop();
         }
 
-        private bool Enqueue(Func<EncodedRerunMessage> encode, long estimate)
+        private bool CanEnqueue(long estimate)
         {
             lock (_queueGate)
             {
@@ -315,8 +372,14 @@ namespace Unity.RerunSDK.Core
                 if (_queue.Count >= _options.MaximumQueueMessages
                     || estimate > _options.MaximumQueueBytes - _queueBytes)
                     return Reject("Rerun output queue capacity was exceeded.");
+                return true;
             }
+        }
 
+        private bool Enqueue(Func<EncodedRerunMessage> encode, long estimate)
+        {
+            if (!CanEnqueue(estimate))
+                return false;
             EncodedRerunMessage message;
             try
             {
