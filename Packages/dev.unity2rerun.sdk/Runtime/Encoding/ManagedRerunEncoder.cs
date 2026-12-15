@@ -146,18 +146,24 @@ namespace Unity.RerunSDK.Encoding
         public EncodedRerunMessage EncodePinholeMessage(
             string recordingId, string applicationId,
             string entityPath, RerunPinhole pinhole)
+            => EncodePinholeMessage(recordingId, applicationId, entityPath, pinhole, Array.Empty<RerunTimelineEntry>());
+
+        internal EncodedRerunMessage EncodePinholeMessage(
+            string recordingId, string applicationId,
+            string entityPath, RerunPinhole pinhole, IReadOnlyList<RerunTimelineEntry> timelines)
         {
+            var isStatic = timelines.Count == 0;
             var rowId = RerunTuidGenerator.Next();
             var chunkId = RerunTuidGenerator.Next();
 
             var arrowIpc = RerunArrowIpcEncoder.EncodePinholeArrowIpc(
-                entityPath, pinhole, rowId, chunkId, out var schema);
+                entityPath, pinhole, rowId, chunkId, out var schema, timelines);
             var manifestInfo = CreateManifestInfo(
-                recordingId, applicationId, entityPath, chunkId, isStatic: true,
-                arrowIpc, schema, Array.Empty<RerunTimelineEntry>());
+                recordingId, applicationId, entityPath, chunkId, isStatic,
+                arrowIpc, schema, timelines);
 
             return EncodeArrowMessage(recordingId, applicationId, chunkId, arrowIpc,
-                isStatic: true, manifestInfo: manifestInfo);
+                isStatic, manifestInfo: manifestInfo);
         }
         /// <summary>
         /// Encodes the requested Rerun data into the managed transport representation.

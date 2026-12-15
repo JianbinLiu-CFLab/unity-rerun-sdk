@@ -12,7 +12,7 @@ namespace Unity.RerunSDK.Encoding
     /// <summary>
     /// Carries Rerun Vec3 data across Unity2Rerun runtime boundaries.
     /// </summary>
-    internal readonly struct RerunVec3
+    public readonly struct RerunVec3
     {
         public RerunVec3(float x, float y, float z)
         {
@@ -28,7 +28,7 @@ namespace Unity.RerunSDK.Encoding
     /// <summary>
     /// Carries Rerun Quat data across Unity2Rerun runtime boundaries.
     /// </summary>
-    internal readonly struct RerunQuat
+    public readonly struct RerunQuat
     {
         public RerunQuat(float x, float y, float z, float w)
         {
@@ -46,7 +46,7 @@ namespace Unity.RerunSDK.Encoding
     /// <summary>
     /// Carries Rerun Box3 D data across Unity2Rerun runtime boundaries.
     /// </summary>
-    internal readonly struct RerunBox3D
+    public readonly struct RerunBox3D
     {
         public RerunBox3D(RerunVec3 center, RerunVec3 halfSize, RerunQuat rotation, uint colorRgba)
         {
@@ -64,7 +64,7 @@ namespace Unity.RerunSDK.Encoding
     /// <summary>
     /// Carries Rerun Line Strip3 D data across Unity2Rerun runtime boundaries.
     /// </summary>
-    internal readonly struct RerunLineStrip3D
+    public readonly struct RerunLineStrip3D
     {
         public RerunLineStrip3D(IReadOnlyList<RerunVec3> points, uint colorRgba)
         {

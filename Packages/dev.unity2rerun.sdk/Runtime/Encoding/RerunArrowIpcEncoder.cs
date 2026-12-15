@@ -173,31 +173,36 @@ namespace Unity.RerunSDK.Encoding
         internal static byte[] EncodePinholeArrowIpc(
             string entityPath, RerunPinhole pinhole,
             RerunTuid rowId, RerunTuid chunkId,
-            out Schema schema)
+            out Schema schema, IReadOnlyList<RerunTimelineEntry>? timelines = null)
         {
+            timelines ??= System.Array.Empty<RerunTimelineEntry>();
+            var isStatic = timelines.Count == 0;
             var matrixInner = new FixedSizeListType(new Field("item", FloatType.Default, false), 9);
             var resolutionInner = new FixedSizeListType(new Field("item", FloatType.Default, false), 2);
             var cameraXyzInner = new FixedSizeListType(new Field("item", new UInt8Type(), false), 3);
 
-            var fields = new Field[] {
-                CreateRowIdField(),
+            var fields = new List<Field> { CreateRowIdField() };
+            foreach (var timeline in timelines)
+                fields.Add(CreateTimelineFieldFor(timeline.Kind, timeline.Name));
+            fields.AddRange(new[] {
                 CreateComponentField("Pinhole:image_from_camera", "rerun.archetypes.Pinhole", "rerun.components.PinholeProjection",
-                    new ListType(new Field("item", matrixInner, true)), isStatic: true),
+                    new ListType(new Field("item", matrixInner, true)), isStatic: isStatic),
                 CreateComponentField("Pinhole:resolution", "rerun.archetypes.Pinhole", "rerun.components.Resolution",
-                    new ListType(new Field("item", resolutionInner, true)), isStatic: true),
+                    new ListType(new Field("item", resolutionInner, true)), isStatic: isStatic),
                 CreateComponentField("Pinhole:camera_xyz", "rerun.archetypes.Pinhole", "rerun.components.ViewCoordinates",
-                    new ListType(new Field("item", cameraXyzInner, true)), isStatic: true),
+                    new ListType(new Field("item", cameraXyzInner, true)), isStatic: isStatic),
                 CreateComponentField("Pinhole:image_plane_distance", "rerun.archetypes.Pinhole", "rerun.components.ImagePlaneDistance",
-                    new ListType(new Field("item", FloatType.Default, true)), isStatic: true),
+                    new ListType(new Field("item", FloatType.Default, true)), isStatic: isStatic),
                 CreateComponentField("Pinhole:color", "rerun.archetypes.Pinhole", "rerun.components.Color",
-                    new ListType(new Field("item", new UInt32Type(), true)), isStatic: true),
+                    new ListType(new Field("item", new UInt32Type(), true)), isStatic: isStatic),
                 CreateComponentField("Pinhole:line_width", "rerun.archetypes.Pinhole", "rerun.components.Radius",
-                    new ListType(new Field("item", FloatType.Default, true)), isStatic: true),
-            };
+                    new ListType(new Field("item", FloatType.Default, true)), isStatic: isStatic),
+            });
             schema = new Schema(fields, MakeBatchMetadata(entityPath, chunkId));
 
-            IArrowArray[] arrays = {
-                CreateTuidColumn(rowId),
+            var arrays = new List<IArrowArray> { CreateTuidColumn(rowId) };
+            AppendTimelineValues(arrays, timelines);
+            arrays.AddRange(new IArrowArray[] {
                 CreateFloatVectorComponentColumn(
                     pinhole.Fx, 0f, 0f,
                     0f, pinhole.Fy, 0f,
@@ -210,7 +215,7 @@ namespace Unity.RerunSDK.Encoding
                 CreateFloatComponentColumn(pinhole.ImagePlaneDistance),
                 CreateUInt32ComponentColumn(pinhole.ColorRgba),
                 CreateFloatComponentColumn(pinhole.LineWidth),
-            };
+            });
             return SerializeArrowIpc(schema, new RecordBatch(schema, arrays, RowCount));
         }
         /// <summary>

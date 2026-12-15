@@ -26,6 +26,18 @@ For live gRPC output, install Cysharp `YetAnotherHttpHandler` 1.11.5 as describe
 | Add attribute-driven field logging | Use [RerunLog source generator](Documentation~/en/06_RerunLog_Source_Generator.md). |
 | Build a standalone Player | Use [IL2CPP build guide](Documentation~/en/05_IL2CPP_Build_Guide.md). |
 
+## Headless sensor recording
+
+`RerunOutputSession` accepts `WritePinhole`, `WriteBoxes3D` and
+`WriteLineStrips3D` with a `RerunTimelineSnapshot`. Use the same source
+time as the captured image when camera intrinsics change. An empty
+Pinhole timeline records static calibration. The camera axes are right,
+down and forward. Boxes take half sizes and XYZW rotations. Each line
+strip needs at least two vertices. Colors use RGBA with red in the high
+byte. Keep the input lists stable until the method returns. A successful
+call means the encoded message entered the queue. Check diagnostics
+after stopping for actual writes, drops and faults.
+
 ## Output Modes
 
 | Mode | File output | Live output | Use when |
