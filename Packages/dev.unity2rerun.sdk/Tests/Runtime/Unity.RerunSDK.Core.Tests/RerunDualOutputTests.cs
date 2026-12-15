@@ -23,6 +23,39 @@ public sealed class RerunDualOutputTests
             CustomStreamFactory = (_, _) => Task.FromResult<RerunGrpcClient.IWriteStreamAdapter>(stream)
         };
 
+    [Fact]
+    public void ReplayingStoreInfoIsNotReadyUntilTheNewStreamWritesIt()
+    {
+        var options = DualSettings(string.Empty);
+        options.OutputMode = RerunOutputMode.LiveOnly;
+        var first = new RecordingStream();
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new RecordingStream { Gate = resume.Task };
+        int attempts = 0;
+        var client = new RerunGrpcClient(RerunGrpcEndpoint.Default, reconnectDelayMs: 10)
+        {
+            CustomStreamFactory = (_, _) => Task.FromResult<RerunGrpcClient.IWriteStreamAdapter>(
+                Interlocked.Increment(ref attempts) == 1 ? first : second)
+        };
+        using var session = new RerunOutputSession(options, null, client);
+        Assert.True(SpinWait.SpinUntil(() => session.LiveDiagnostics.SentStoreInfoCount == 1, 5000));
+        first.Gate = Task.FromException(new IOException("viewer exited"));
+        Assert.True(session.WriteScalar("value", 1, RerunTimelineSnapshot.Create(1, 1)));
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => second.Calls > 0, 5000));
+            var stats = session.LiveDiagnostics;
+            Assert.Equal(RerunLiveState.Reconnecting, stats.LiveState);
+            Assert.Contains("viewer exited", stats.LastError);
+            Assert.Equal(1, session.LiveUnsent);
+            Assert.Equal(1, stats.SentStoreInfoCount);
+        }
+        finally { resume.SetResult(); }
+        Assert.True(SpinWait.SpinUntil(() => session.LiveDiagnostics.LiveState == RerunLiveState.Connected, 5000));
+        Assert.Equal(2, session.LiveDiagnostics.SentStoreInfoCount);
+        Assert.Empty(session.LiveDiagnostics.LastError);
+    }
+
     private sealed class TestDisk : IRerunBackend
     {
         public Action? OnWrite;

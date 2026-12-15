@@ -345,10 +345,6 @@ namespace Unity.RerunSDK.Transport.Grpc
                     streamAdapter = new GrpcCallWriteStreamAdapter(call);
                 }
 
-                SetLiveState(RerunLiveState.Connected);
-                Volatile.Write(ref _lastError, "");
-                LogInfo($"[RerunGrpcClient] WriteMessages stream opened to {_endpoint.GrpcAddress}");
-
                 EncodedRerunMessage storeInfo = default;
                 bool hasStoreInfo;
                 lock (_queueGate)
@@ -374,6 +370,9 @@ namespace Unity.RerunSDK.Transport.Grpc
                     }
                     LogSent(storeInfo);
                 }
+                Volatile.Write(ref _lastError, "");
+                SetLiveState(RerunLiveState.Connected);
+                LogInfo($"[RerunGrpcClient] WriteMessages stream opened to {_endpoint.GrpcAddress}");
 
                 // Drain prioritized StoreInfo control messages and bounded data messages with per-write deadlines.
                 while (!ct.IsCancellationRequested)
