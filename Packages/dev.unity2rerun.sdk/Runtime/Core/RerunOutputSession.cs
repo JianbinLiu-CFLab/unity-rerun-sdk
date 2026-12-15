@@ -165,9 +165,18 @@ namespace Unity.RerunSDK.Core
             float qz,
             float qw,
             RerunTimelineSnapshot snapshot)
+            => WriteTransform3D(entityPath, tx, ty, tz, qx, qy, qz, qw, snapshot, null);
+
+        public bool WriteTransform3D(
+            string entityPath,
+            float tx, float ty, float tz,
+            float qx, float qy, float qz, float qw,
+            RerunTimelineSnapshot snapshot, string parentFrame)
         {
             if (string.IsNullOrWhiteSpace(entityPath) || snapshot == null)
                 return Reject("Entity path and timeline snapshot are required.");
+            if (parentFrame != null && string.IsNullOrWhiteSpace(parentFrame))
+                return Reject("An explicit parent frame cannot be empty.");
             return Enqueue(
                 () => _encoder.EncodeTransform3DMessage(
                     _recordingId,
@@ -180,8 +189,9 @@ namespace Unity.RerunSDK.Core
                     qy,
                     qz,
                     qw,
-                    snapshot.Clone().ToEntries()),
-                1024);
+                    snapshot.Clone().ToEntries(),
+                    parentFrame),
+                Math.Max(1024L, (parentFrame?.Length ?? 0) * 3L));
         }
 
         public bool WriteEncodedImage(

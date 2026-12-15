@@ -30,7 +30,10 @@ For live gRPC output, install Cysharp `YetAnotherHttpHandler` 1.11.5 as describe
 
 `RerunOutputSession` accepts `WritePinhole`, `WriteBoxes3D` and
 `WriteLineStrips3D` with a `RerunTimelineSnapshot`. Use the same source
-time as the captured image when camera intrinsics change. An empty
+time as the captured image when camera intrinsics change. The
+`WriteTransform3D` overload with a parent frame accepts an explicit
+frame ID such as `tf#/frames/base` when the parent lives outside the
+entity's path. The child keeps its implicit entity frame. An empty
 Pinhole timeline records static calibration. The camera axes are right,
 down and forward. Boxes take half sizes and XYZW rotations. Each line
 strip needs at least two vertices. Colors use RGBA with red in the high

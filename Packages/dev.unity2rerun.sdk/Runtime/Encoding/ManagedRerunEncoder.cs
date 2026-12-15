@@ -107,13 +107,21 @@ namespace Unity.RerunSDK.Encoding
             float tx, float ty, float tz,
             float qx, float qy, float qz, float qw,
             IReadOnlyList<RerunTimelineEntry> timelines)
+            => EncodeTransform3DMessage(recordingId, applicationId, entityPath, tx, ty, tz,
+                qx, qy, qz, qw, timelines, null);
+
+        internal EncodedRerunMessage EncodeTransform3DMessage(
+            string recordingId, string applicationId, string entityPath,
+            float tx, float ty, float tz,
+            float qx, float qy, float qz, float qw,
+            IReadOnlyList<RerunTimelineEntry> timelines, string parentFrame)
         {
             var rowId = RerunTuidGenerator.Next();
             var chunkId = RerunTuidGenerator.Next();
 
             var arrowIpc = RerunArrowIpcEncoder.EncodeTransform3DArrowIpc(
                 entityPath, tx, ty, tz, qx, qy, qz, qw,
-                rowId, chunkId, timelines, out var schema);
+                rowId, chunkId, timelines, out var schema, parentFrame);
             var manifestInfo = CreateManifestInfo(
                 recordingId, applicationId, entityPath, chunkId, isStatic: false,
                 arrowIpc, schema, timelines);

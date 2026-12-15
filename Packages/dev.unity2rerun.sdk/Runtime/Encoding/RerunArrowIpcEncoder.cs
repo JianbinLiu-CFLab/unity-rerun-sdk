@@ -108,7 +108,7 @@ namespace Unity.RerunSDK.Encoding
             float qx, float qy, float qz, float qw,
             RerunTuid rowId, RerunTuid chunkId,
             IReadOnlyList<RerunTimelineEntry> timelines,
-            out Schema schema)
+            out Schema schema, string? parentFrame = null)
         {
             var fields = new List<Field> { CreateRowIdField() };
             foreach (var t in timelines)
@@ -119,12 +119,17 @@ namespace Unity.RerunSDK.Encoding
             var quatInner = new FixedSizeListType(new Field("item", FloatType.Default, false), 4);
             fields.Add(CreateComponentField("Transform3D:quaternion", "rerun.archetypes.Transform3D", "rerun.components.RotationQuat",
                 new ListType(new Field("item", quatInner, true))));
+            if (parentFrame != null)
+                fields.Add(CreateComponentField("Transform3D:parent_frame", "rerun.archetypes.Transform3D",
+                    "rerun.components.TransformFrameId", new ListType(new Field("item", StringType.Default, true))));
             schema = new Schema(fields, MakeBatchMetadata(entityPath, chunkId));
 
             var arrays = new List<IArrowArray> { CreateTuidColumn(rowId) };
             AppendTimelineValues(arrays, timelines);
             arrays.Add(CreateFloatVectorComponentColumn(tx, ty, tz));
             arrays.Add(CreateFloatVectorComponentColumn(qx, qy, qz, qw));
+            if (parentFrame != null)
+                arrays.Add(CreateStringComponentColumn(parentFrame));
             return SerializeArrowIpc(schema, new RecordBatch(schema, arrays, RowCount));
         }
         /// <summary>
