@@ -164,6 +164,8 @@ public sealed class RerunDualOutputTests
         {
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
             session = await startup.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.True(session.IsRunning);
+            Assert.False(session.Diagnostics.IsRunning);
             for (var i = 1; i <= 2; i++)
                 Assert.True(session.WriteScalar("sensor", i, RerunTimelineSnapshot.Create(11, i)));
             Assert.True(SpinWait.SpinUntil(() => session.LiveDiagnostics.SentDataCount == 2, 5000));

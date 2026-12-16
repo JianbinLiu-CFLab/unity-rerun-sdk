@@ -53,6 +53,7 @@ namespace Unity.RerunSDK.Core
         private readonly string _liveError = string.Empty;
         private long _liveUnavailable;
         private bool _fileFailed;
+        private bool _fileReady;
         private volatile bool _liveStopTimedOut;
 
         internal RerunOutputSession(
@@ -125,6 +126,8 @@ namespace Unity.RerunSDK.Core
                 _runtime = new RerunRuntime(_options.ApplicationId, _backend, _recordingId);
                 _runtime.Start();
                 _backend.Write(store);
+                lock (_queueGate)
+                    _fileReady = true;
                 return true;
             }
             catch (Exception exception)
@@ -177,7 +180,7 @@ namespace Unity.RerunSDK.Core
                         Interlocked.Read(ref _faulted),
                         _queue.Count,
                         _queueBytes,
-                        _accepting && HasFile && !_fileFailed,
+                        _accepting && _fileReady && !_fileFailed,
                         _stopTimedOut,
                         _lastError);
                 }
