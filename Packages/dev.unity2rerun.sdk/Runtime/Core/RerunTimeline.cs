@@ -64,6 +64,8 @@ namespace Unity.RerunSDK.Core
         internal void Set(string name, long value, RerunTimelineKind kind)
         {
             _timelines[name] = (value, kind);
+            if (name == "log_tick")
+                _logTick = kind == RerunTimelineKind.Sequence ? value : 0;
         }
         /// <summary>
         /// Sets runtime input used by subsequent publishing.

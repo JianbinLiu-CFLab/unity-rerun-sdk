@@ -10,6 +10,19 @@ using Xunit;
 
 public sealed class RerunDualOutputTests
 {
+    [Fact]
+    public void ExplicitTimelinesKeepTheirTickAcrossCopies()
+    {
+        var snapshot = new RerunTimelineSnapshot(new[]
+        {
+            new RerunTimelineEntry("sim_time", 0, RerunTimelineKind.DurationNs),
+            new RerunTimelineEntry("log_tick", 17, RerunTimelineKind.Sequence)
+        });
+        Assert.Equal(17, snapshot.GetLogTick());
+        Assert.Equal(17, snapshot.Clone().GetLogTick());
+        Assert.Equal(17, snapshot.ToEntries().Single(entry => entry.Name == "log_tick").Value);
+    }
+
     private static RerunOutputSessionOptions DualSettings(string path) => new()
     {
         RrdPath = path,
