@@ -28,6 +28,10 @@ For live gRPC output, install Cysharp `YetAnotherHttpHandler` 1.11.5 as describe
 
 ## Headless sensor recording
 
+Use `WritePoints3D` with an empty list for a scan with no returns. It writes
+empty positions, colors and radii at the supplied time on the same entity.
+Passing a null list still rejects the write.
+
 `RerunOutputSession` accepts `WritePinhole`, `WriteBoxes3D` and
 `WriteLineStrips3D` with a `RerunTimelineSnapshot`. Use the same source
 time as the captured image when camera intrinsics change. The

@@ -227,7 +227,6 @@ namespace Unity.RerunSDK.Core
         {
             if (string.IsNullOrWhiteSpace(entityPath)
                 || points == null
-                || points.Count == 0
                 || snapshot == null)
                 return Reject("Entity path, points, and timeline snapshot are required.");
             return Enqueue(
