@@ -270,7 +270,7 @@ namespace Unity.RerunSDK.Core
         public bool WriteBoxes3D(
             string entityPath, IReadOnlyList<RerunBox3D> boxes, RerunTimelineSnapshot snapshot)
         {
-            if (string.IsNullOrWhiteSpace(entityPath) || boxes == null || boxes.Count == 0 || snapshot == null)
+            if (string.IsNullOrWhiteSpace(entityPath) || boxes == null || snapshot == null)
                 return Reject("A path, boxes and timeline are required.");
             return Enqueue(() => _encoder.EncodeBoxes3DMessage(
                 _recordingId, _options.ApplicationId, entityPath, boxes, snapshot.Clone().ToEntries()),
@@ -280,7 +280,7 @@ namespace Unity.RerunSDK.Core
         public bool WriteLineStrips3D(
             string entityPath, IReadOnlyList<RerunLineStrip3D> strips, RerunTimelineSnapshot snapshot)
         {
-            if (string.IsNullOrWhiteSpace(entityPath) || strips == null || strips.Count == 0 || snapshot == null)
+            if (string.IsNullOrWhiteSpace(entityPath) || strips == null || snapshot == null)
                 return Reject("A path, line strips and timeline are required.");
             var estimate = strips.Count * 32L;
             if (!CanEnqueue(Math.Max(1024L, estimate)))
