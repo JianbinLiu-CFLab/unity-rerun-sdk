@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Module: Runtime/Core
-// Purpose: Provides a headless, bounded FileOnly Rerun output facade.
+// Purpose: Provides a headless, bounded file and live Rerun output facade.
 
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using Unity.RerunSDK.Transport;
+using Unity.RerunSDK.Transport.Grpc;
 using System.Threading;
 using System.Threading.Tasks;
 using Unity.RerunSDK.Encoding;
@@ -22,13 +25,14 @@ namespace Unity.RerunSDK.Core
         private readonly ConcurrentQueue<QueuedMessage> _queue = new();
         private readonly ManualResetEventSlim _signal = new(false);
         private readonly ManagedRerunEncoder _encoder;
-        private string _recordingId = string.Empty;
+        private readonly string _recordingId;
         private Task _worker;
         private RerunRuntime _runtime;
         private IRerunBackend _backend;
         private FileStream _fileStream;
         private bool _accepting;
-        private bool _stopped;
+        private readonly object _stopGate = new object();
+        private bool _stopRequested;
         private bool _abortDrain;
         private bool _signalDisposed;
         private int _resourcesFinalized;
@@ -37,54 +41,111 @@ namespace Unity.RerunSDK.Core
         private long _written;
         private long _dropped;
         private long _faulted;
+        private long _encodingFaulted;
         private bool _stopTimedOut;
         private string _lastError = string.Empty;
+        private string _lastEncodingError = string.Empty;
 
         public RerunOutputSession(RerunOutputSessionOptions options)
             : this(options, backendFactory: null)
         {
         }
 
+        private readonly RerunGrpcClient _live;
+        private readonly string _liveError = string.Empty;
+        private long _liveUnavailable;
+        private bool _fileFailed;
+        private bool _fileReady;
+        private volatile bool _liveStopTimedOut;
+
         internal RerunOutputSession(
             RerunOutputSessionOptions options,
-            Func<FileStream, IRerunBackend> backendFactory)
+            Func<FileStream, IRerunBackend> backendFactory,
+            RerunGrpcClient liveClient = null)
         {
-            _options = options ?? throw new ArgumentNullException(nameof(options));
+            _options = options?.Snapshot() ?? throw new ArgumentNullException(nameof(options));
             _options.Validate();
-            _encoder = new ManagedRerunEncoder(_options.RecordingCompression, RerunPayloadTargets.Rrd);
+            _recordingId = Guid.NewGuid().ToString();
+            var targets = HasFile ? RerunPayloadTargets.Rrd : RerunPayloadTargets.Grpc;
+            if (HasLive) targets |= RerunPayloadTargets.Grpc;
+            _encoder = new ManagedRerunEncoder(_options.RecordingCompression, targets);
+            var store = _encoder.EncodeSetStoreInfoMessage(_recordingId, _options.ApplicationId);
 
+            if (HasLive)
+            {
+                try
+                {
+                    var client = liveClient ?? new RerunGrpcClient(
+                        RerunGrpcEndpoint.Parse(_options.GrpcEndpoint),
+                        maxQueueMessages: _options.MaximumLiveQueueMessages,
+                        maxQueueBytes: _options.MaximumLiveQueueBytes,
+                        maxSingleMessageBytes: _options.MaximumLiveMessageBytes,
+                        reconnect: _options.Reconnect);
+                    client.Write(store);
+                    client.Start();
+                    _live = client;
+                }
+                catch (Exception error)
+                {
+                    _liveError = error.Message;
+                }
+            }
+
+            _accepting = HasFile || _live != null;
+            if (!HasFile) return;
+
+            if (!HasLive && !OpenFile(backendFactory, store))
+            {
+                FinalizeOwnedResources();
+                return;
+            }
+            _worker = Task.Factory.StartNew(() =>
+            {
+                if (!HasLive || OpenFile(backendFactory, store))
+                    WorkerLoop();
+                else
+                    FinalizeOwnedResources();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+
+        private bool HasFile => _options.OutputMode != RerunOutputMode.LiveOnly;
+        private bool HasLive => _options.OutputMode != RerunOutputMode.FileOnly;
+        private bool LiveRunning => _live != null && _live.GetStatsSnapshot().IsRunning;
+
+        private bool OpenFile(Func<FileStream, IRerunBackend> backendFactory, EncodedRerunMessage store)
+        {
             try
             {
                 var directory = Path.GetDirectoryName(Path.GetFullPath(_options.RrdPath));
                 if (!string.IsNullOrEmpty(directory))
                     Directory.CreateDirectory(directory);
-                _fileStream = new FileStream(
-                    _options.RrdPath,
-                    FileMode.Create,
-                    FileAccess.Write,
-                    FileShare.Read);
+                _fileStream = new FileStream(_options.RrdPath, FileMode.Create, FileAccess.Write, FileShare.Read);
                 _backend = backendFactory != null
                     ? backendFactory(_fileStream)
                     : new RrdRerunBackend(new RrdWriter(_fileStream));
                 if (_backend == null)
                     throw new InvalidOperationException("Rerun output backend factory returned null.");
-                _runtime = new RerunRuntime(_options.ApplicationId, _backend);
-                _recordingId = _runtime.RecordingId;
+                _runtime = new RerunRuntime(_options.ApplicationId, _backend, _recordingId);
                 _runtime.Start();
-                _backend.Write(_encoder.EncodeSetStoreInfoMessage(
-                    _recordingId,
-                    _options.ApplicationId));
-                _accepting = true;
-                _worker = Task.Factory.StartNew(
-                    WorkerLoop,
-                    CancellationToken.None,
-                    TaskCreationOptions.LongRunning,
-                    TaskScheduler.Default);
+                _backend.Write(store);
+                lock (_queueGate)
+                    _fileReady = true;
+                return true;
             }
             catch (Exception exception)
             {
-                RecordFault(exception);
-                FinalizeOwnedResources();
+                FailFile(exception);
+                return false;
+            }
+        }
+
+        private void FailFile(Exception exception)
+        {
+            lock (_queueGate)
+            {
+                _fileFailed = true;
+                RecordFaultLocked(exception);
+                DrainAbandonedQueueLocked();
             }
         }
 
@@ -93,9 +154,18 @@ namespace Unity.RerunSDK.Core
             get
             {
                 lock (_queueGate)
-                    return _accepting;
+                    return _accepting && ((HasFile && !_fileFailed) || LiveRunning);
             }
         }
+
+        public RerunOutputMode OutputMode => _options.OutputMode;
+        public long LiveUnsent => _live?.UnsentCount ?? 0;
+        public long LiveAccepted => _live?.AcceptedCount ?? 0;
+        public bool LiveStopTimedOut => _liveStopTimedOut;
+        public RerunTransportStatsSnapshot LiveDiagnostics => _live?.GetStatsSnapshot()
+            ?? new RerunTransportStatsSnapshot(HasLive, false,
+                HasLive ? RerunLiveState.Failed : RerunLiveState.Disabled,
+                0, Interlocked.Read(ref _liveUnavailable), 0, 0, 0, _liveError);
 
         internal Task WorkerTask => _worker ?? Task.CompletedTask;
 
@@ -112,9 +182,11 @@ namespace Unity.RerunSDK.Core
                         Interlocked.Read(ref _faulted),
                         _queue.Count,
                         _queueBytes,
-                        _accepting,
+                        _accepting && _fileReady && !_fileFailed,
                         _stopTimedOut,
-                        _lastError);
+                        _lastError,
+                        Interlocked.Read(ref _encodingFaulted),
+                        _lastEncodingError);
                 }
             }
         }
@@ -282,7 +354,7 @@ namespace Unity.RerunSDK.Core
             if (string.IsNullOrWhiteSpace(entityPath) || strips == null || snapshot == null)
                 return Reject("A path, line strips and timeline are required.");
             var estimate = strips.Count * 32L;
-            if (!CanEnqueue(Math.Max(1024L, estimate)))
+            if (!CanEnqueue(Math.Max(1024L, estimate), out _, out _))
                 return false;
             for (var i = 0; i < strips.Count; i++)
             {
@@ -290,7 +362,8 @@ namespace Unity.RerunSDK.Core
                 if (count < 2)
                     return Reject("Each line strip needs at least two vertices.");
                 estimate += (count - 2L) * 12L;
-                if (estimate > _options.MaximumQueueBytes)
+                if ((!HasFile || estimate > _options.MaximumQueueBytes)
+                    && (!HasLive || estimate > _options.MaximumLiveMessageBytes))
                     return Reject("Line strips exceed the output queue capacity.");
             }
             return Enqueue(() => _encoder.EncodeLineStrips3DMessage(
@@ -302,7 +375,7 @@ namespace Unity.RerunSDK.Core
         {
             lock (_queueGate)
             {
-                if (!_accepting || _signalDisposed)
+                if (!_accepting || !HasFile || _signalDisposed)
                     return;
                 _signal.Set();
             }
@@ -324,61 +397,66 @@ namespace Unity.RerunSDK.Core
 
         public void Stop()
         {
-            Task worker;
+            lock (_stopGate)
+                StopOnce();
+        }
+
+        private void StopOnce()
+        {
+            var wait = Stopwatch.StartNew();
             lock (_queueGate)
             {
-                if (_stopped || _stopTimedOut)
-                    return;
+                if (_stopRequested) return;
+                _stopRequested = true;
                 _accepting = false;
-                if (!_signalDisposed)
-                    _signal.Set();
-                worker = _worker;
+                if (!_signalDisposed) _signal.Set();
+                _live?.RequestStop();
             }
 
-            if (worker != null
-                && !worker.Wait(_options.ShutdownTimeoutMilliseconds))
+            if (_worker != null && !_worker.Wait(_options.ShutdownTimeoutMilliseconds))
             {
                 lock (_queueGate)
                 {
-                    if (!_stopTimedOut)
-                    {
-                        _stopTimedOut = true;
-                        _abortDrain = true;
-                        RecordFaultLocked(new TimeoutException(
-                            "Rerun output worker did not stop within the configured timeout."));
-                        if (!_signalDisposed)
-                            _signal.Set();
-                    }
+                    _stopTimedOut = true;
+                    _abortDrain = true;
+                    RecordFaultLocked(new TimeoutException(
+                        "Rerun output worker did not stop within the configured timeout."));
+                    if (!_signalDisposed) _signal.Set();
                 }
-
-                return;
+            }
+            else
+            {
+                FinalizeOwnedResources();
             }
 
-            FinalizeOwnedResources();
+            if (_live != null)
+            {
+                var left = Math.Max(0L, _options.ShutdownTimeoutMilliseconds - wait.ElapsedMilliseconds);
+                _liveStopTimedOut = !_live.Stop((int)left);
+            }
         }
 
-        public void Dispose()
-        {
-            Stop();
-        }
+        public void Dispose() => Stop();
 
-        private bool CanEnqueue(long estimate)
+        private bool FileFits(long bytes)
+            => HasFile && !_fileFailed && !_signalDisposed && _queue.Count < _options.MaximumQueueMessages
+                && bytes <= _options.MaximumQueueBytes - _queueBytes;
+
+        private bool CanEnqueue(long estimate, out bool file, out bool live)
         {
             lock (_queueGate)
             {
-                if (!_accepting || _stopped || string.IsNullOrEmpty(_recordingId))
-                    return Reject("Rerun output session is unavailable.");
-                if (_queue.Count >= _options.MaximumQueueMessages
-                    || estimate > _options.MaximumQueueBytes - _queueBytes)
-                    return Reject("Rerun output queue capacity was exceeded.");
-                return true;
+                file = _accepting && FileFits(estimate);
+                live = _accepting && _live?.CanAcceptPayloadSize(estimate) == true;
+                return file || live || Reject(_accepting
+                    ? "Rerun output queue capacity was exceeded."
+                    : "Rerun output session is unavailable.");
             }
         }
 
         private bool Enqueue(Func<EncodedRerunMessage> encode, long estimate)
         {
-            if (!CanEnqueue(estimate))
-                return false;
+            if (!CanEnqueue(estimate, out var file, out var live)) return false;
             EncodedRerunMessage message;
             try
             {
@@ -386,24 +464,42 @@ namespace Unity.RerunSDK.Core
             }
             catch (Exception exception)
             {
-                RecordFault(exception);
-                return false;
+                RecordEncodingFault(exception);
+                return Reject(exception?.Message ?? "Unknown Rerun encoding fault.");
             }
 
             var bytes = message.RrdPayload?.LongLength ?? 0;
             lock (_queueGate)
             {
-                if (!_accepting || _stopped || _signalDisposed)
-                    return Reject("Rerun output session is unavailable.");
-                if (_queue.Count >= _options.MaximumQueueMessages
-                    || bytes > _options.MaximumQueueBytes - _queueBytes)
-                    return Reject("Rerun output queue capacity was exceeded after encoding.");
-                _queue.Enqueue(new QueuedMessage(message, bytes));
+                if (!_accepting) return Reject("Rerun output session is unavailable.");
+                bool accepted = false;
+                if (HasLive)
+                {
+                    if (live) accepted = _live.TryWrite(message);
+                    else RejectLive();
+                }
+                if (!HasFile) return accepted;
+                if (!file || !FileFits(bytes))
+                {
+                    Interlocked.Increment(ref _dropped);
+                    if (!_fileFailed) _lastError = "Rerun output queue capacity was exceeded.";
+                    return accepted;
+                }
+
+                var disk = new EncodedRerunMessage(message.RrdKind, message.RrdPayload, Array.Empty<byte>(),
+                    message.IsStoreInfo, message.IsStatic, message.ManifestChunkInfo);
+                _queue.Enqueue(new QueuedMessage(disk, bytes));
                 _queueBytes += bytes;
                 Interlocked.Increment(ref _queued);
                 _signal.Set();
                 return true;
             }
+        }
+
+        private void RejectLive()
+        {
+            if (_live != null) _live.RejectData();
+            else Interlocked.Increment(ref _liveUnavailable);
         }
 
         private void WorkerLoop()
@@ -449,7 +545,8 @@ namespace Unity.RerunSDK.Core
                     }
                     catch (Exception exception)
                     {
-                        RecordFault(exception);
+                        FailFile(exception);
+                        break;
                     }
                 }
             }
@@ -470,9 +567,10 @@ namespace Unity.RerunSDK.Core
 
         private bool Reject(string reason)
         {
-            Interlocked.Increment(ref _dropped);
+            if (HasLive) RejectLive();
+            if (HasFile) Interlocked.Increment(ref _dropped);
             lock (_queueGate)
-                _lastError = reason;
+                if (!_fileFailed && !_stopTimedOut) _lastError = reason;
             return false;
         }
 
@@ -488,6 +586,15 @@ namespace Unity.RerunSDK.Core
             _lastError = exception?.Message ?? "Unknown Rerun output fault.";
         }
 
+        private void RecordEncodingFault(Exception exception)
+        {
+            lock (_queueGate)
+            {
+                Interlocked.Increment(ref _encodingFaulted);
+                _lastEncodingError = exception?.Message ?? "Unknown Rerun encoding fault.";
+            }
+        }
+
         private void FinalizeOwnedResources()
         {
             if (Interlocked.Exchange(ref _resourcesFinalized, 1) != 0)
@@ -498,7 +605,7 @@ namespace Unity.RerunSDK.Core
             FileStream fileStream;
             lock (_queueGate)
             {
-                _accepting = false;
+                if (!HasLive) _accepting = false;
                 runtime = _runtime;
                 backend = _backend;
                 fileStream = _fileStream;
@@ -537,7 +644,6 @@ namespace Unity.RerunSDK.Core
 
                 lock (_queueGate)
                 {
-                    _stopped = true;
                     _signalDisposed = true;
                 }
 

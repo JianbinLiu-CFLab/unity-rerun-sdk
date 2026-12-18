@@ -25,9 +25,14 @@ namespace Unity.RerunSDK.Core
         public bool IsRunning { get; private set; }
 
         public RerunRuntime(string applicationId, IRerunBackend backend)
+            : this(applicationId, backend, Guid.NewGuid().ToString())
+        {
+        }
+
+        internal RerunRuntime(string applicationId, IRerunBackend backend, string recordingId)
         {
             ApplicationId = applicationId;
-            RecordingId = Guid.NewGuid().ToString();
+            RecordingId = recordingId;
             _backend = backend;
         }
         /// <summary>
@@ -103,9 +108,15 @@ namespace Unity.RerunSDK.Core
         public void Stop()
         {
             if (!IsRunning) return;
-            _backend.Flush();
-            _backend.Shutdown();
             IsRunning = false;
+            try
+            {
+                _backend.Flush();
+            }
+            finally
+            {
+                _backend.Shutdown();
+            }
         }
         /// <summary>
         /// Stops the component or service and releases owned runtime resources.

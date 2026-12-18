@@ -28,6 +28,22 @@ For live gRPC output, install Cysharp `YetAnotherHttpHandler` 1.11.5 as describe
 
 ## Headless sensor recording
 
+Set `RerunOutputSessionOptions.OutputMode` to `FileOnly` (default),
+`LiveOnly` or `FileAndLive`. The headless facade connects to an existing
+`GrpcEndpoint` on a background worker. It never launches a Viewer.
+`FileOnly` opens the file at startup to report failures synchronously.
+Dual mode opens it on the file worker and shares one recording ID and
+encoded sample between two independently bounded queues. Writes return
+true when at least one selected sink accepts the sample.
+
+Inspect `Diagnostics` for the file, `LiveDiagnostics` for transport stats
+and `LiveAccepted`, `LiveUnsent` and `LiveStopTimedOut` for admission,
+failed in-flight writes and incomplete shutdown. Dropped counts include
+rejected samples and queued samples discarded during shutdown. A completed
+gRPC write does not guarantee receipt. Each reconnect resends StoreInfo.
+A blocked disk operation can outlast the shared shutdown timeout. The
+file worker retains ownership until it returns, then attempts finalization.
+
 Use `WritePoints3D` with an empty list for a scan with no returns. It writes
 empty positions, colors and radii at the supplied time on the same entity.
 Passing a null list still rejects the write.
