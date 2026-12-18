@@ -284,6 +284,72 @@ public sealed class RerunDualOutputTests
         finally { File.Delete(path); }
     }
 
+    [Fact]
+    public void SharedEncodingFaultDoesNotFaultFileSinkBeforeOrAfterStartup()
+    {
+        var path = Path.GetTempFileName();
+        var options = DualSettings(path);
+        using var openStarted = new ManualResetEventSlim(false);
+        using var allowOpen = new ManualResetEventSlim(false);
+        var stream = new RecordingStream();
+        try
+        {
+            using var session = new RerunOutputSession(
+                options,
+                fileStream =>
+                {
+                    openStarted.Set();
+                    Assert.True(allowOpen.Wait(5000));
+                    return new Unity.RerunSDK.IO.Rrd.RrdRerunBackend(
+                        new Unity.RerunSDK.IO.Rrd.RrdWriter(fileStream));
+                },
+                LocalSink(stream, 8));
+
+            Assert.True(openStarted.Wait(5000));
+            Assert.False(session.Diagnostics.IsRunning);
+            Assert.False(session.WritePoints3D("cloud", new ThrowingPoints(), RerunTimelineSnapshot.Create(10, 1)));
+            var duringStartup = session.Diagnostics;
+            Assert.False(duringStartup.IsFaulted);
+            Assert.Equal(0, duringStartup.Faulted);
+            Assert.Equal(1, duringStartup.EncodingFaulted);
+            Assert.Contains("Shared encode boom", duringStartup.LastEncodingError);
+
+            allowOpen.Set();
+            Assert.True(SpinWait.SpinUntil(() => session.Diagnostics.IsRunning, 5000));
+            Assert.False(session.WritePoints3D("cloud", new ThrowingPoints(), RerunTimelineSnapshot.Create(11, 2)));
+            var whileRunning = session.Diagnostics;
+            Assert.True(whileRunning.IsRunning);
+            Assert.False(whileRunning.IsFaulted);
+            Assert.Equal(0, whileRunning.Faulted);
+            Assert.Equal(2, whileRunning.EncodingFaulted);
+
+            Assert.True(session.WriteScalar("sensor", 7, RerunTimelineSnapshot.Create(12, 3)));
+            Assert.True(SpinWait.SpinUntil(
+                () => session.Diagnostics.Written == 1 && session.LiveDiagnostics.SentDataCount == 1, 5000));
+
+            session.Stop();
+            var afterStop = session.Diagnostics;
+            Assert.False(afterStop.IsFaulted);
+            Assert.Equal(0, afterStop.Faulted);
+            Assert.Equal(2, afterStop.EncodingFaulted);
+            Assert.Equal(1, afterStop.Written);
+            Assert.True(RrdInspector.InspectFile(path).SawStreamFooter);
+        }
+        finally
+        {
+            allowOpen.Set();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    private sealed class ThrowingPoints : IReadOnlyList<RerunPoint3DValue>
+    {
+        public int Count => 1;
+        public RerunPoint3DValue this[int index] => throw new InvalidDataException("Shared encode boom.");
+        public IEnumerator<RerunPoint3DValue> GetEnumerator() => throw new InvalidDataException("Shared encode boom.");
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     private sealed class ForbiddenReturns : IReadOnlyList<RerunPoint3DValue>
     {
         public int Count => 2;

@@ -41,8 +41,10 @@ namespace Unity.RerunSDK.Core
         private long _written;
         private long _dropped;
         private long _faulted;
+        private long _encodingFaulted;
         private bool _stopTimedOut;
         private string _lastError = string.Empty;
+        private string _lastEncodingError = string.Empty;
 
         public RerunOutputSession(RerunOutputSessionOptions options)
             : this(options, backendFactory: null)
@@ -182,7 +184,9 @@ namespace Unity.RerunSDK.Core
                         _queueBytes,
                         _accepting && _fileReady && !_fileFailed,
                         _stopTimedOut,
-                        _lastError);
+                        _lastError,
+                        Interlocked.Read(ref _encodingFaulted),
+                        _lastEncodingError);
                 }
             }
         }
@@ -460,8 +464,8 @@ namespace Unity.RerunSDK.Core
             }
             catch (Exception exception)
             {
-                RecordFault(exception);
-                return Reject(exception.Message);
+                RecordEncodingFault(exception);
+                return Reject(exception?.Message ?? "Unknown Rerun encoding fault.");
             }
 
             var bytes = message.RrdPayload?.LongLength ?? 0;
@@ -580,6 +584,15 @@ namespace Unity.RerunSDK.Core
         {
             Interlocked.Increment(ref _faulted);
             _lastError = exception?.Message ?? "Unknown Rerun output fault.";
+        }
+
+        private void RecordEncodingFault(Exception exception)
+        {
+            lock (_queueGate)
+            {
+                Interlocked.Increment(ref _encodingFaulted);
+                _lastEncodingError = exception?.Message ?? "Unknown Rerun encoding fault.";
+            }
         }
 
         private void FinalizeOwnedResources()
